@@ -1,0 +1,100 @@
+{
+  "manifest_version": 3,
+  "name": "AdGod AdBlocker",
+  "version": "1.0.0",
+  "description": "AdGuard-inspired Manifest V3 ad blocker, privacy shield, cosmetic element picker, and userscript manager for Firefox.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "adgod-adblocker@adgod.app",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "AdGod AdBlocker",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "scripts": ["background/service-worker.js"],
+    "type": "module"
+  },
+  "permissions": [
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
+    "declarativeNetRequestFeedback",
+    "webRequest",
+    "storage",
+    "tabs",
+    "scripting",
+    "contextMenus",
+    "alarms"
+  ],
+  "optional_permissions": [
+    "userScripts"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ruleset_ads",
+        "enabled": true,
+        "path": "rules/ads.json"
+      },
+      {
+        "id": "ruleset_privacy",
+        "enabled": true,
+        "path": "rules/privacy.json"
+      },
+      {
+        "id": "ruleset_annoyances",
+        "enabled": true,
+        "path": "rules/annoyances.json"
+      },
+      {
+        "id": "ruleset_stealth",
+        "enabled": true,
+        "path": "rules/stealth.json"
+      },
+      {
+        "id": "ruleset_security",
+        "enabled": true,
+        "path": "rules/security.json"
+      }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/cosmetic.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["blocked/blocked.html", "blocked/*", "rules/cosmetic_starter.json"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ]
+}

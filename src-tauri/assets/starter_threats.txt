@@ -1,0 +1,22 @@
+# AdGod Built-in Threat & Phishing Domains
+# Includes safe test domains for verifying Browsing Security warning page
+test-malware.adgod.local
+phishing.test.adgod.local
+malware.wicar.org
+amtso.org/security-features-check-phishing
+evil-tracker-test.invalid
+cryptominer-pool.example
+coinhive.com
+coin-hive.com
+authedmine.com
+cryptoloot.pro
+crypto-loot.com
+jsecoin.com
+minero.cc
+webmine.cz
+ppoi.org
+cnhv.co
+malicious-drop.example
+fake-bank-login.example
+stealer-panel.example
+phish-verify-account.example

@@ -1,0 +1,1 @@
+"use strict";(()=>{try{let t=localStorage.getItem("adgod-ext-color-scheme"),e=document.querySelector('meta[name="color-scheme"]');e&&(t==="light"||t==="dark")&&e.setAttribute("content",t)}catch{}})();

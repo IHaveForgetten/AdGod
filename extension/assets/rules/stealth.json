@@ -1,0 +1,74 @@
+[
+  {
+    "id": 3001,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "transform": {
+          "queryTransform": {
+            "removeParams": [
+              "utm_source",
+              "utm_medium",
+              "utm_campaign",
+              "utm_term",
+              "utm_content",
+              "fbclid",
+              "gclid",
+              "msclkid",
+              "yclid",
+              "mc_cid",
+              "mc_eid",
+              "spm",
+              "vd_source",
+              "share_source",
+              "_hsenc",
+              "_hsmi"
+            ]
+          }
+        }
+      }
+    },
+    "condition": {
+      "urlFilter": "*://*/*?*",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 3002,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        {
+          "header": "DNT",
+          "operation": "set",
+          "value": "1"
+        },
+        {
+          "header": "Sec-GPC",
+          "operation": "set",
+          "value": "1"
+        },
+        {
+          "header": "X-Client-Data",
+          "operation": "remove"
+        }
+      ]
+    },
+    "condition": {
+      "urlFilter": "*",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame",
+        "xmlhttprequest",
+        "script",
+        "image",
+        "other"
+      ]
+    }
+  }
+]

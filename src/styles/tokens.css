@@ -1,0 +1,89 @@
+/* Official AdGuard for Windows v8.0 Light & Dark Color Tokens */
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Typography */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "Consolas", monospace;
+
+  /* Radii & Spacing */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-pill: 9999px;
+
+  --window-strip-height: 36px;
+  --sidebar-width: 224px;
+  --sidebar-collapsed-width: 60px;
+
+  /* Brand & Semantic Accents (Official AdGuard v8.0 palette) */
+  --accent: #67b279;
+  --accent-strong: #56a168;
+  --accent-soft: light-dark(rgba(103, 178, 121, 0.13), rgba(103, 178, 121, 0.16));
+  --accent-border: rgba(103, 178, 121, 0.42);
+  --accent-text: #ffffff;
+
+  --paused: light-dark(#8a9099, #7d8590);
+  --paused-soft: light-dark(rgba(138, 144, 153, 0.14), rgba(125, 133, 144, 0.18));
+
+  --danger: #e05a47;
+  --danger-soft: light-dark(rgba(224, 90, 71, 0.11), rgba(224, 90, 71, 0.16));
+
+  --warning: #e59a38;
+  --warning-soft: light-dark(rgba(229, 154, 56, 0.12), rgba(229, 154, 56, 0.16));
+
+  --info: light-dark(#2b6cb0, #60a5fa);
+  --info-soft: light-dark(rgba(43, 108, 176, 0.11), rgba(96, 165, 250, 0.16));
+
+  --purple: light-dark(#6d4aff, #a78bfa);
+  --purple-soft: light-dark(rgba(109, 74, 255, 0.11), rgba(167, 139, 250, 0.16));
+
+  /* Official AdGuard v8.0 Flat Matte Surfaces */
+  --bg-canvas: light-dark(#ffffff, #1b1d20);
+  --bg-sidebar: light-dark(#f7f8f9, #23262a);
+  --bg-card: light-dark(#f5f6f7, #272a2f);
+  --bg-card-hover: light-dark(#eceef0, #2f3339);
+  --bg-card-subtle: light-dark(#f8f9fa, #222529);
+  --bg-input: light-dark(#ffffff, #1f2226);
+  --bg-dialog: light-dark(#ffffff, #25282d);
+  --bg-nav-active: light-dark(#eff5f0, rgba(103, 178, 121, 0.14));
+  --bg-nav-hover: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.05));
+
+  /* Text */
+  --text-primary: light-dark(#222426, #f3f4f6);
+  --text-secondary: light-dark(#5f6368, #a3a8b2);
+  --text-muted: light-dark(#7d8288, #7f8590);
+
+  /* Borders & Shadows */
+  --border: light-dark(#e8eaed, #30343a);
+  --border-strong: light-dark(#d8dce0, #3f444c);
+  --shadow-card: light-dark(
+    0 1px 2px rgba(0, 0, 0, 0.025),
+    0 1px 3px rgba(0, 0, 0, 0.18)
+  );
+  --shadow-menu: light-dark(
+    0 8px 28px rgba(0, 0, 0, 0.12),
+    0 12px 36px rgba(0, 0, 0, 0.48)
+  );
+  --shadow-dialog: light-dark(
+    0 20px 56px rgba(0, 0, 0, 0.18),
+    0 24px 64px rgba(0, 0, 0, 0.56)
+  );
+
+  /* Toggle Track */
+  --toggle-off: light-dark(#cfd4da, #464b54);
+
+  /* Scrollbar */
+  --scrollbar-thumb: light-dark(#c5cbd3, #4a505a);
+  --scrollbar-track: transparent;
+}

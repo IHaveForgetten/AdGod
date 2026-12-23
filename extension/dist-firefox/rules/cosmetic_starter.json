@@ -1,0 +1,52 @@
+{
+  "globalSelectors": [
+    ".ad-banner",
+    ".ad-container",
+    ".ad-wrapper",
+    ".ad-box",
+    ".ad-slot",
+    ".ad-unit",
+    ".ad-placeholder",
+    ".adsbygoogle",
+    ".adsbox",
+    ".ad_banner",
+    ".ad_wrapper",
+    ".advertisement",
+    ".advert-container",
+    ".sponsored-ad",
+    ".sponsored-post",
+    ".banner-ad",
+    ".floating-ad",
+    ".popup-ad",
+    ".sidebar-ad",
+    ".top-ad-banner",
+    ".bottom-ad-banner",
+    "[id^=\"google_ads_iframe\"]",
+    "[id^=\"div-gpt-ad\"]",
+    "[data-ad-slot]",
+    "[data-google-query-id]",
+    "ins.adsbygoogle",
+    "iframe[src*=\"doubleclick.net\"]",
+    "iframe[src*=\"googlesyndication.com\"]",
+    "iframe[src*=\"pos.baidu.com\"]",
+    ".baidu-ad",
+    ".qq-ad-container",
+    ".adgod-test-ad",
+    "[data-cloudreve-ad-control]",
+    "[data-cloudreve-vignette-frame]",
+    "[data-cloudreve-ad-region]",
+    "[class*=\"cloudreve-ad-region\"]"
+  ],
+  "domainSelectors": {
+    "pan.huang1111.cn": [
+      "html > iframe",
+      "body > iframe[style*=\"2147483647\"]",
+      "[data-cloudreve-ad-control]",
+      "[data-cloudreve-vignette-frame]",
+      "[class*=\"cloudreve-ad-region\"]",
+      "script[data-cloudreve-ad-script]",
+      "script[data-zone]",
+      "meta#cloudreve-vignette-original"
+    ]
+  }
+}
