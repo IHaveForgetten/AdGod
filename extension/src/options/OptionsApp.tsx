@@ -15,12 +15,17 @@ import {
   Download,
   X,
   AlertTriangle,
+  MonitorCheck,
+  Unplug,
+  ExternalLink,
 } from "lucide-react";
 import { parseUserScriptMeta } from "../shared/adblockParser";
 import { getExtDict } from "../shared/i18n";
 import {
   formatBytes,
   formatNumber,
+  type DesktopBridgeState,
+  type DesktopIntegrationMode,
   type ExtensionSettings,
   type ExtensionStats,
   type Language,
@@ -63,6 +68,9 @@ export function OptionsApp() {
   const [tab, setTab] = useState<OptionsTab>("general");
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
   const [stats, setStats] = useState<ExtensionStats | null>(null);
+  const [desktopState, setDesktopState] = useState<DesktopBridgeState | null>(null);
+  const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
   const [usAvailable, setUsAvailable] = useState(false);
   const [hasHostPerm, setHasHostPerm] = useState(true);
 
@@ -110,6 +118,7 @@ export function OptionsApp() {
     if (res?.ok) {
       setSettings(res.settings);
       setStats(res.stats);
+      setDesktopState(res.desktopState ?? null);
       setUsAvailable(Boolean(res.userScriptsAvailable));
     }
   };
@@ -161,7 +170,10 @@ export function OptionsApp() {
   const commit = async (next: ExtensionSettings) => {
     setSettings(next);
     const res = await chrome.runtime.sendMessage({ type: "UPDATE_SETTINGS", settings: next });
-    if (res?.ok) setSettings(res.settings);
+    if (res?.ok) {
+      setSettings(res.settings);
+      if (res.desktopState) setDesktopState(res.desktopState);
+    }
   };
 
   const syncScripts = async (next: ExtensionSettings) => {
@@ -361,6 +373,186 @@ export function OptionsApp() {
                   }
                   label={dict.general.showBadge}
                 />
+              </div>
+
+              <div className="card">
+                <div className="row" style={{ marginBottom: 10 }}>
+                  <span style={{ fontWeight: 600, fontSize: 14 }}>
+                    {dict.desktop.sectionTitle}
+                  </span>
+                  <div className="spacer" />
+                  <span
+                    className={`badge ${desktopState?.connected ? "badge-ok" : "badge-info"}`}
+                  >
+                    {desktopState?.connected ? (
+                      <>
+                        <MonitorCheck size={12} />
+                        {dict.desktop.connectedStatus}
+                        {desktopState.version ? ` v${desktopState.version}` : ""}
+                      </>
+                    ) : (
+                      <>
+                        <Unplug size={12} />
+                        {dict.desktop.disconnectedStatus}
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: "var(--text-secondary)",
+                    marginBottom: 12,
+                  }}
+                >
+                  {dict.desktop.modeHint}
+                </div>
+
+                <div className="stack">
+                  <div className="row">
+                    <span style={{ fontWeight: 600, minWidth: 120 }}>
+                      {dict.desktop.modeLabel}
+                    </span>
+                    <div className="spacer" />
+                    <div className="segmented">
+                      {(
+                        [
+                          ["auto", dict.desktop.modeAuto],
+                          ["standalone", dict.desktop.modeStandalone],
+                        ] as Array<[DesktopIntegrationMode, string]>
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          className={settings.desktop.mode === mode ? "active" : ""}
+                          onClick={() =>
+                            commit({
+                              ...settings,
+                              desktop: { ...settings.desktop, mode },
+                            })
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="row">
+                    <span style={{ fontWeight: 600, minWidth: 120 }}>
+                      {dict.desktop.portLabel}
+                    </span>
+                    <div className="spacer" />
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      className="input mono"
+                      style={{ width: 110 }}
+                      value={settings.desktop.bridgePort}
+                      onChange={(e) => {
+                        const port = parseInt(e.target.value, 10);
+                        if (Number.isInteger(port) && port > 0 && port <= 65535) {
+                          void commit({
+                            ...settings,
+                            desktop: { ...settings.desktop, bridgePort: port },
+                          });
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="row">
+                    <span style={{ fontWeight: 500 }}>{dict.desktop.autoSyncLabel}</span>
+                    <div className="spacer" />
+                    <Toggle
+                      checked={settings.desktop.autoSyncRules}
+                      onChange={(v) =>
+                        commit({
+                          ...settings,
+                          desktop: { ...settings.desktop, autoSyncRules: v },
+                        })
+                      }
+                      label={dict.desktop.autoSyncLabel}
+                    />
+                  </div>
+
+                  <div className="row" style={{ marginTop: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={syncBusy}
+                      onClick={async () => {
+                        setSyncBusy(true);
+                        setSyncStatusMsg(null);
+                        try {
+                          const res = await chrome.runtime.sendMessage({
+                            type: "REFRESH_DESKTOP_STATUS",
+                          });
+                          if (res?.ok && res.desktopState) {
+                            setDesktopState(res.desktopState);
+                            setSyncStatusMsg(
+                              res.desktopState.connected
+                                ? dict.desktop.connectedStatus
+                                : dict.desktop.syncFail
+                            );
+                          }
+                        } finally {
+                          setSyncBusy(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={13} />
+                      {dict.desktop.checkBtn}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={syncBusy}
+                      onClick={async () => {
+                        setSyncBusy(true);
+                        setSyncStatusMsg(null);
+                        try {
+                          const res = await chrome.runtime.sendMessage({
+                            type: "SYNC_WITH_DESKTOP",
+                          });
+                          if (res?.ok) {
+                            setSettings(res.settings);
+                            if (res.desktopState) setDesktopState(res.desktopState);
+                            const s = res.summary;
+                            setSyncStatusMsg(
+                              `${dict.desktop.syncDone} (+${s.addedToDesktopRules} / +${s.addedToExtRules} rules, +${s.addedToDesktopAllowlist} / +${s.addedToExtAllowlist} sites)`
+                            );
+                          } else {
+                            setSyncStatusMsg(dict.desktop.syncFail);
+                          }
+                        } finally {
+                          setSyncBusy(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={13} />
+                      {dict.desktop.syncBtn}
+                    </button>
+                    {desktopState?.connected && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          void chrome.runtime.sendMessage({ type: "OPEN_DESKTOP_PAGE" })
+                        }
+                      >
+                        <ExternalLink size={13} />
+                        {dict.desktop.openAppBtn}
+                      </button>
+                    )}
+                    {syncStatusMsg && (
+                      <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        {syncStatusMsg}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
 
               <div className="card">

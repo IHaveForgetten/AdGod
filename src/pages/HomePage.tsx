@@ -9,18 +9,15 @@ import {
   Loader2,
 } from "lucide-react";
 import type { Dict } from "../i18n/zh-CN";
-import type { ClashSyncSnapshot, DashboardSnapshot, PageId } from "../types/ipc";
+import type { DashboardSnapshot, PageId } from "../types/ipc";
 import { formatBytes, formatNumber } from "../types/ipc";
 import { FluentToggle } from "../components/FluentToggle";
 
 interface HomePageProps {
   dict: Dict;
   snapshot: DashboardSnapshot;
-  clashSnapshot: ClashSyncSnapshot | null;
   protectionTransition: "enabling" | "disabling" | null;
-  proxyTransition: "enabling" | "disabling" | null;
   onToggleProtection: (next: boolean) => void;
-  onToggleProxy: (next: boolean) => void;
   onInstallCa: () => void;
   onNavigate: (page: PageId) => void;
 }
@@ -28,53 +25,14 @@ interface HomePageProps {
 export function HomePage({
   dict,
   snapshot,
-  clashSnapshot,
   protectionTransition,
-  proxyTransition,
   onToggleProtection,
-  onToggleProxy,
   onInstallCa,
   onNavigate,
 }: HomePageProps) {
-  const { settings, certStatus, stats24h, coreStatus } = snapshot;
+  const { settings, certStatus, stats24h, chainedUpstream } = snapshot;
   const ov = stats24h.overview;
   const protectedOn = settings.protectionEnabled;
-  const ob = settings.outboundProxy;
-
-  // Determine active proxy node summary for the bottom pill
-  let proxyLabel = dict.proxy.proxyDisabled;
-  const proxyActive = ob.enabled;
-  if (ob.enabled) {
-    if (ob.mode === "direct") {
-      proxyLabel = dict.proxy.engineDirect;
-    } else if (clashSnapshot?.connected) {
-      const grp =
-        clashSnapshot.groups.find((g) => g.name === ob.selectedGroupName) ??
-        clashSnapshot.groups[0];
-      const nowName = grp?.now ?? "";
-      const nodeDelay = clashSnapshot.nodes.find((n) => n.name === nowName)?.delayMs;
-      proxyLabel = nowName
-        ? `${nowName}${nodeDelay ? ` · ${nodeDelay}ms` : ""}`
-        : `Clash :${clashSnapshot.mixedPort ?? ""}`;
-    } else if (coreStatus.running) {
-      const selNode = ob.nodes.find((n) => n.id === ob.selectedNodeId);
-      proxyLabel = selNode
-        ? `${selNode.name}${selNode.latencyMs ? ` · ${selNode.latencyMs}ms` : ""}`
-        : `Mihomo :${coreStatus.mixedPort}`;
-    } else if (ob.selectedNodeId) {
-      const selNode = ob.nodes.find((n) => n.id === ob.selectedNodeId);
-      proxyLabel = selNode
-        ? `${selNode.name}${selNode.latencyMs ? ` · ${selNode.latencyMs}ms` : ""}`
-        : dict.proxy.proxyEnabled;
-    } else if (ob.selectedProfileId && (ob.mode === "global" || ob.mode === "rules")) {
-      const prof = ob.profiles.find((p) => p.id === ob.selectedProfileId);
-      proxyLabel = prof ? prof.name : dict.proxy.proxyEnabled;
-    } else if (ob.autoDetectedProxy) {
-      proxyLabel = ob.autoDetectedProxy.replace(/^https?:\/\//, "");
-    } else {
-      proxyLabel = dict.proxy.proxyEnabled;
-    }
-  }
 
   const statusModules = [
     {
@@ -100,12 +58,6 @@ export function HomePage({
       label: dict.home.modSecurity,
       icon: ShieldAlert,
       on: protectedOn && settings.browsingSecurity.enabled,
-    },
-    {
-      id: "proxy" as PageId,
-      label: dict.nav.proxy,
-      icon: Waypoints,
-      on: proxyActive,
     },
   ];
 
@@ -181,29 +133,18 @@ export function HomePage({
             <span>{dict.home.engineLoading}</span>
           </span>
         )}
-        <div className={`dock-pill-group${proxyActive ? " ok" : ""}`}>
+        {chainedUpstream && (
           <button
             type="button"
-            className="dock-pill-link"
-            onClick={() => onNavigate("proxy")}
+            className="dock-pill ok"
+            onClick={() => onNavigate("settings")}
           >
             <Waypoints size={13} />
             <span>
-              {proxyTransition === "enabling"
-                ? dict.proxy.proxyEnabling
-                : proxyTransition === "disabling"
-                  ? dict.proxy.proxyDisabling
-                  : proxyLabel}
+              {dict.home.chainedProxyLabel}: {chainedUpstream.replace(/^https?:\/\//, "")}
             </span>
           </button>
-          <FluentToggle
-            small
-            checked={proxyActive}
-            loading={proxyTransition !== null}
-            onChange={onToggleProxy}
-            ariaLabel={proxyActive ? dict.proxy.proxyEnabled : dict.proxy.proxyDisabled}
-          />
-        </div>
+        )}
 
         <button
           type="button"

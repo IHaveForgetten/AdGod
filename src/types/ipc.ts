@@ -3,8 +3,6 @@ export type FilterCategory = "ads" | "privacy" | "annoyances" | "social" | "regi
 export type DnsProtocol = "doh" | "dot" | "udp";
 export type DnsBlockingMode = "zeroIp" | "nxDomain";
 export type LogStatus = "allowed" | "blocked" | "modified" | "bypassed" | "threat";
-export type OutboundMode = "autoChain" | "global" | "rules" | "direct";
-export type OutboundProtocol = "http" | "https" | "socks5";
 export type PageId =
   | "home"
   | "protection"
@@ -14,7 +12,6 @@ export type PageId =
   | "ad-blocker"
   | "stealth"
   | "dns"
-  | "proxy"
   | "browsing-security"
   | "extensions"
   | "settings";
@@ -118,6 +115,7 @@ export interface BrowsingSecuritySettings {
 export interface NetworkSettings {
   proxyHost: string;
   proxyPort: number;
+  bridgePort: number;
   manageSystemProxy: boolean;
   httpsFiltering: boolean;
   httpsExclusions: string[];
@@ -151,127 +149,13 @@ export interface UserScriptItem {
   code: string;
 }
 
-export interface OutboundProxyProfile {
-  id: string;
-  name: string;
-  protocol: OutboundProtocol;
-  host: string;
-  port: number;
-  username: string | null;
-  password: string | null;
-  lastLatencyMs: number | null;
-  lastError: string | null;
-}
-
-export interface ProxySubscription {
-  id: string;
-  name: string;
-  url: string | null;
-  nodeCount: number;
-  lastUpdated: string | null;
-  lastError: string | null;
-  uploadBytes: number | null;
-  downloadBytes: number | null;
-  totalBytes: number | null;
-  expireTs: number | null;
-  enabled: boolean;
-  userAgent: string | null;
-  formatHint: string | null;
-}
-
-export interface ProxyNode {
-  id: string;
-  subscriptionId: string | null;
-  name: string;
-  protocol: string;
-  server: string;
-  port: number;
-  region: string;
-  username: string | null;
-  password: string | null;
-  rawClashConfig: Record<string, unknown> | null;
-  latencyMs: number | null;
-  lastError: string | null;
-}
-
-export interface ProxyGroup {
-  name: string;
-  groupType: string;
-  selected: string;
-  all: string[];
-  subscriptionId: string | null;
-}
-
-export interface ClashApiConfig {
-  enabled: boolean;
-  controllerUrl: string;
-  secret: string;
-  proxyPort: number | null;
-}
-
-export interface ManagedCoreConfig {
-  enabled: boolean;
-  binaryPath: string;
-  mixedPort: number;
-  controllerPort: number;
-}
-
-export interface ManagedCoreStatus {
-  running: boolean;
-  pid: number | null;
-  binaryFound: boolean;
-  binaryPath: string;
-  version: string | null;
-  mixedPort: number;
-  controllerUrl: string;
-  lastError: string | null;
-}
-
-export interface ClashProxyItem {
-  name: string;
-  proxyType: string;
-  now: string | null;
-  all: string[];
-  udp: boolean;
-  delayMs: number | null;
-  region: string;
-}
-
-export interface ClashSyncSnapshot {
-  connected: boolean;
-  controllerUrl: string;
-  version: string | null;
-  mode: string;
-  mixedPort: number | null;
-  groups: ClashProxyItem[];
-  nodes: ClashProxyItem[];
-}
-
-export interface NodeLatencyResult {
-  key: string;
-  latencyMs: number | null;
-  error: string | null;
-}
-
 export interface OutboundProxySettings {
-  enabled: boolean;
-  mode: OutboundMode;
-  selectedProfileId: string | null;
-  profiles: OutboundProxyProfile[];
+  autoChain: boolean;
+  manualProxy: string;
   autoDetectedProxy: string | null;
   bypassLan: boolean;
-  bypassChinaCn: boolean;
-  directDomains: string[];
-  proxyDomains: string[];
   fallbackToDirect: boolean;
   proxyInternalTraffic: boolean;
-  subscriptions: ProxySubscription[];
-  nodes: ProxyNode[];
-  groups: ProxyGroup[];
-  selectedNodeId: string | null;
-  selectedGroupName: string | null;
-  clashApi: ClashApiConfig;
-  managedCore: ManagedCoreConfig;
 }
 
 export interface AppSettings {
@@ -354,11 +238,30 @@ export interface StatisticsBundle {
   domains: DomainStatRow[];
 }
 
+export interface ConnectedExtensionInfo {
+  clientId: string;
+  browser: string;
+  version: string;
+  mode: string;
+  lastSeenMs: number;
+}
+
+export interface ExtensionIntegrationInfo {
+  bridgeRunning: boolean;
+  bridgePort: number;
+  chromeExtPath: string;
+  chromeExtExists: boolean;
+  firefoxXpiPath: string;
+  firefoxXpiExists: boolean;
+  connectedClients: ConnectedExtensionInfo[];
+}
+
 export interface DashboardSnapshot {
   settings: AppSettings;
   certStatus: CertStatus;
   activeSystemProxy: string | null;
-  coreStatus: ManagedCoreStatus;
+  chainedUpstream: string | null;
+  extensionIntegration: ExtensionIntegrationInfo;
   engineLoading: boolean;
   totalAdRules: number;
   totalDnsRules: number;

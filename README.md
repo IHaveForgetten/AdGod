@@ -31,14 +31,11 @@
 - TLS 握手失败自动学习并持久化写入 `%APPDATA%\AdGod\pinned_bypass.json`，同一应用连续失败 2 次自动切换透传。
 - 支持一键写入当前用户策略 `ImportEnterpriseRoots` 让 Firefox 自动信任 Windows 根证书（免管理员权限）。
 
-### 6. 内置代理与独立开关
-- **独立代理开关**：可与广告保护完全解耦运行（保护+代理 / 仅保护 / 仅代理 / 全部暂停），支持主页底部胶囊、保护页列表、代理页主开关及系统托盘菜单多入口切换。
-- **全格式订阅与节点管理**：
-  - 支持最多 2 层 Base64 预解码、**Clash / Mihomo YAML**（含 `&anchor` / `<<: *anchor` 展开、重复键容错回退、并发拉取 `proxy-providers`、`use` / `include-all` / `filter` 分组解析及端口跳跃）、**Sing-box JSON**、**SIP008 JSON** 与 Clash JSON。
-  - 支持 VMess（v2rayN / Shadowrocket / URL）、VLESS（含 Reality）、Trojan / Trojan-Go、SS（含 `plugin`）、SSR、Hysteria / Hysteria2（含端口跳跃）、TUIC（v4/v5）、WireGuard、AnyTLS、Snell、Juicity、SSH、SOCKS5、HTTP/HTTPS、Surge 及 Quantumult X 单行格式。
-  - 内置 `auto` / `mihomo` / `v2ray` / `clash` / `shadowrocket` User-Agent 预设与自动回退、节点重名去重、地区筛选、搜索、延迟测速排序。
-- **外部控制器 & 托管内核**：支持联动运行中的 **Clash / Mihomo External Controller API**，也支持托管本地 `mihomo.exe` 自动生成隔离配置运行。
-- **防冲突链式代理**：自动检测本机已有代理（如 `127.0.0.1:7890`），支持智能串联、规则分流、全局代理、直连四模式以及局域网/国内 `.cn` 绕过与失败回退直连。
+### 6. 代理软件防冲突（自动串联）
+- 专注广告拦截与隐私防护，不内置翻墙节点/订阅或代理内核；与 **Clash / FlClash / v2rayN / Shadowrocket** 等代理软件零冲突共存。
+- 启动及后台每 5 秒只读感知本机运行中的上游代理（覆盖原 Windows 系统代理与常见端口 `7890 / 7897 / 7891 / 10809 / 10808 / 1080 / 1087 / 2080 / 1081`），并校验端口存活状态，开启保护时自动链式转发。
+- 支持手动指定上游代理并测试连通性、自带自回环防护、局域网/私有地址绕过、上游退出时自动回退直连，以及规则更新与海外 DoH 同步走上游代理。
+- `*.chatgpt.com`、`*.openai.com`、`*.claude.ai` 等流式/强 TLS 校验站点自动绕过 MITM 整包缓冲（仍经上游代理转发并保留 DNS 拦截）。
 
 ### 7. 应用管理、实时过滤日志、统计与用户脚本
 - 基于 Windows IPHelper 自动识别联网进程，可按应用独立配置流量过滤与 HTTPS 解密。
@@ -47,7 +44,12 @@
 - 内置 `.user.js` 扩展脚本管理器（支持在线安装、本地导入与代码编辑）。
 - 完整支持浅色 / 深色 / 跟随系统主题、简体中文 / English 界面与系统托盘控制。
 
-### 8. 配套浏览器扩展（Chrome / Edge / Firefox MV3）
+### 8. 配套浏览器扩展与客户端一体联动（Chrome / Edge / Firefox MV3）
+- **双模无缝切换（一体联动 ↔ 独立运行）**：
+  - **自动联动模式（默认）**：桌面端内置仅绑定本机的 **Desktop Bridge API**（默认 `127.0.0.1:18081`，严格校验扩展 `Origin` 与 `X-AdGod-Client`，拒绝普通网页访问）。检测到桌面端开启保护后，扩展会自动暂停重复的 DNR 网络规则（避免双重统计），保留元素选择器与主动 DOM 防护；在浏览器弹窗中即可直接开关桌面端全局保护、控制站点白名单、以及一键打开桌面端过滤日志。
+  - **独立运行模式**：桌面端未安装、已退出、保护已暂停，或手动切到「仅独立运行」时，扩展自动恢复 5 大静态 DNR 规则集与动态规则，**100% 独立使用**。
+- **规则与白名单双向同步**：连接桌面端时自动合并同步用户规则与白名单（也支持弹窗/设置页手动「双向同步」）；通过元素选择器或右键菜单新增的规则会同时持久化到扩展本地并热推送至桌面端引擎。
+- **统一安装包内置**：Windows NSIS 安装包已内置 Chrome/Edge 解压目录（`$INSTDIR\extensions\chrome\`）与 Firefox 扩展包（`$INSTDIR\extensions\adgod-firefox.xpi`）；桌面端 **保护 → 在浏览器中控制 AdGod** 弹窗实时展示联动服务状态、已连接的浏览器列表及真实路径，并提供一键打开目录 / 定位 `.xpi` / 复制路径。
 - 静态 DNR 规则集编译自桌面端同一份 `starter_filters.txt`（支持 `$script`、`$xmlhttprequest`、`$third-party`、`domain=...` 选项）。
 - **增强元素选择器**：Shadow DOM 全屏捕获层（防止 `iframe` 吞没鼠标事件）、Open Shadow DOM 穿透、`pointer-events: none` 与 SVG 图层几何命中检测，支持**滚轮、`↑`/`↓` 键及「上一层 / 下一层」按钮**穿透切换重叠元素，并提供可编辑选择器与第三方 `iframe` 来源域名一键屏蔽。
 - 更多扩展细节请见 [extension/README.md](extension/README.md)。
@@ -62,7 +64,7 @@
 │   ├── components/             # 侧边栏、标题栏、开关、Toast 等公共组件
 │   ├── hooks/                  # useAdGod IPC 状态管理、useTheme
 │   ├── i18n/                   # 简体中文 / English 词典
-│   ├── pages/                  # 主页、保护、代理节点、统计、应用管理、过滤日志、设置等
+│   ├── pages/                  # 主页、保护、统计、应用管理、过滤日志、广告拦截、DNS、设置等
 │   ├── styles/                 # AdGuard v8.0 风格设计令牌与组件样式
 │   └── types/                  # TypeScript IPC 类型定义
 ├── src-tauri/                  # Tauri v2 + Rust 后端
@@ -71,7 +73,7 @@
 │       ├── config/             # 配置模型与持久化存储
 │       ├── dns/                # DoH / DoT / UDP DNS 代理、缓存与过滤
 │       ├── engine/             # adblock-rust、浏览安全、隐身模式、HTML 注入与 DOM Shield
-│       ├── proxy/              # MITM/SOCKS5 代理、CA 签发、订阅解析、Clash API、托管内核
+│       ├── proxy/              # MITM/SOCKS5 代理、CA 签发、上游代理自动串联防冲突
 │       ├── system/             # Windows 系统代理、根证书、网卡 DNS 与窗口材质集成
 │       └── telemetry/          # 实时日志总线与 SQLite 统计
 └── extension/                  # Chrome / Edge / Firefox Manifest V3 浏览器扩展
@@ -169,5 +171,5 @@ npm run ext:test:firefox
 ## 技术栈
 
 - **桌面框架**：Tauri v2、React 19、TypeScript 5.7、Vite 6、Lucide Icons
-- **后端网络与过滤**：Rust、`tokio`、`hyper`、`reqwest`、`rustls`、`rcgen`、`adblock` 0.13、`hickory-proto`、`rusqlite`、`serde_yaml`、`dashmap`、`arc-swap`
+- **后端网络与过滤**：Rust、`tokio`、`hyper`、`reqwest`、`rustls`、`rcgen`、`adblock` 0.13、`hickory-proto`、`rusqlite`、`dashmap`、`arc-swap`
 - **浏览器扩展**：Manifest V3、`declarativeNetRequest`、Shadow DOM、Vite、`esbuild`

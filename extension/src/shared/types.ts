@@ -1,5 +1,38 @@
 export type ThemeMode = "system" | "light" | "dark";
 export type Language = "zh-CN" | "en-US";
+export type DesktopIntegrationMode = "auto" | "standalone";
+
+export interface DesktopIntegrationConfig {
+  mode: DesktopIntegrationMode;
+  bridgePort: number;
+  autoSyncRules: boolean;
+}
+
+export interface DesktopStats24h {
+  totalBlocked: number;
+  adsBlocked: number;
+  trackersBlocked: number;
+  threatsBlocked: number;
+  dnsBlocked: number;
+  bytesSaved: number;
+}
+
+export interface DesktopBridgeState {
+  connected: boolean;
+  managingNetwork: boolean;
+  lastCheckedMs: number;
+  lastSyncMs: number | null;
+  version: string | null;
+  bridgePort: number;
+  protectionEnabled: boolean;
+  chainedUpstream: string | null;
+  totalAdRules: number;
+  totalDnsRules: number;
+  userRulesCount: number;
+  allowlistCount: number;
+  siteAllowlisted: boolean;
+  stats24h: DesktopStats24h | null;
+}
 
 export interface RulesetToggles {
   ads: boolean;
@@ -63,6 +96,7 @@ export interface ExtensionSettings {
   allowlist: string[];
   allowlistInverted: boolean;
   stealth: StealthConfig;
+  desktop: DesktopIntegrationConfig;
   userScripts: UserScriptConfig[];
 }
 
@@ -126,7 +160,7 @@ export interface SessionBypass {
 }
 
 export type RuntimeMessage =
-  | { type: "GET_STATE"; tabId?: number }
+  | { type: "GET_STATE"; tabId?: number; domain?: string }
   | { type: "TOGGLE_GLOBAL"; enabled: boolean }
   | { type: "TOGGLE_SITE"; domain: string; enabled: boolean }
   | { type: "UPDATE_SETTINGS"; settings: ExtensionSettings }
@@ -140,6 +174,9 @@ export type RuntimeMessage =
   | { type: "BYPASS_THREAT"; domain: string; url?: string }
   | { type: "SYNC_USERSCRIPTS" }
   | { type: "CHECK_USERSCRIPTS_API" }
+  | { type: "SYNC_WITH_DESKTOP" }
+  | { type: "OPEN_DESKTOP_PAGE"; page?: string }
+  | { type: "REFRESH_DESKTOP_STATUS"; domain?: string }
   | { type: "SHOW_TOAST"; text: string; kind?: "ok" | "err" | "info" }
   | { type: "REFRESH_COSMETIC" };
 

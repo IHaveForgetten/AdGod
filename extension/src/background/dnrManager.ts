@@ -17,11 +17,14 @@ const DYNAMIC_SUB_START = 35000;
 const MAX_DYNAMIC_RULES = 14000; // safe margin under Chrome 30,000 limit
 const SESSION_BYPASS_START = 50000;
 
-export async function syncRulesets(settings: ExtensionSettings): Promise<void> {
+export async function syncRulesets(
+  settings: ExtensionSettings,
+  networkEnabled = settings.protectionEnabled
+): Promise<void> {
   const enableIds: string[] = [];
   const disableIds: string[] = [];
 
-  const desired: Record<string, boolean> = settings.protectionEnabled
+  const desired: Record<string, boolean> = networkEnabled
     ? {
         ruleset_ads: settings.rulesets.ads,
         ruleset_privacy: settings.rulesets.privacy,
@@ -50,13 +53,14 @@ export async function syncRulesets(settings: ExtensionSettings): Promise<void> {
 
 export async function syncDynamicRules(
   settings: ExtensionSettings,
-  subscriptionRuleTexts: Record<string, string> = {}
+  subscriptionRuleTexts: Record<string, string> = {},
+  networkEnabled = settings.protectionEnabled
 ): Promise<void> {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
   const removeRuleIds = existing.map((r) => r.id);
   const addRules: chrome.declarativeNetRequest.Rule[] = [];
 
-  if (!settings.protectionEnabled) {
+  if (!networkEnabled) {
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules: [] });
     return;
   }

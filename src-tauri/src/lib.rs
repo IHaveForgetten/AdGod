@@ -1,3 +1,4 @@
+pub mod bridge;
 pub mod commands;
 pub mod config;
 pub mod dns;
@@ -18,9 +19,9 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 const TRAY_ACTIVE_PNG: &[u8] = include_bytes!("../icons/tray_active.png");
 const TRAY_PAUSED_PNG: &[u8] = include_bytes!("../icons/tray_paused.png");
 
-pub fn update_tray_visual(app: &AppHandle, protection_on: bool, proxy_on: bool) {
+pub fn update_tray_visual(app: &AppHandle, protection_on: bool) {
     if let Some(tray) = app.tray_by_id("adgod-tray") {
-        let png = if protection_on || proxy_on {
+        let png = if protection_on {
             TRAY_ACTIVE_PNG
         } else {
             TRAY_PAUSED_PNG
@@ -28,17 +29,16 @@ pub fn update_tray_visual(app: &AppHandle, protection_on: bool, proxy_on: bool) 
         if let Ok(img) = Image::from_bytes(png) {
             let _ = tray.set_icon(Some(img));
         }
-        let tip = match (protection_on, proxy_on) {
-            (true, true) => "AdGod — 保护与代理已开启",
-            (true, false) => "AdGod — 保护已开启",
-            (false, true) => "AdGod — 仅代理已开启",
-            (false, false) => "AdGod — 已暂停",
+        let tip = if protection_on {
+            "AdGod — 保护已开启"
+        } else {
+            "AdGod — 已暂停"
         };
         let _ = tray.set_tooltip(Some(tip));
     }
 }
 
-fn show_main_window(app: &AppHandle) {
+pub fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
@@ -104,8 +104,6 @@ pub fn run() {
             let open_item = MenuItem::with_id(app, "open", "打开 AdGod", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "切换全局保护", true, None::<&str>)?;
-            let toggle_proxy_item =
-                MenuItem::with_id(app, "toggle-proxy", "切换内置代理", true, None::<&str>)?;
             let log_item = MenuItem::with_id(app, "log", "实时过滤日志", true, None::<&str>)?;
             let update_item =
                 MenuItem::with_id(app, "update", "检查规则更新", true, None::<&str>)?;
@@ -116,7 +114,6 @@ pub fn run() {
                 &[
                     &open_item,
                     &toggle_item,
-                    &toggle_proxy_item,
                     &log_item,
                     &update_item,
                     &sep,
@@ -126,8 +123,7 @@ pub fn run() {
 
             let init_cfg = state_for_setup.snapshot_settings();
             let initial_enabled = init_cfg.protection_enabled;
-            let initial_proxy_on = init_cfg.outbound_proxy.enabled;
-            let initial_png = if initial_enabled || initial_proxy_on {
+            let initial_png = if initial_enabled {
                 TRAY_ACTIVE_PNG
             } else {
                 TRAY_PAUSED_PNG
@@ -136,11 +132,10 @@ pub fn run() {
 
             let _tray = TrayIconBuilder::with_id("adgod-tray")
                 .icon(tray_icon)
-                .tooltip(match (initial_enabled, initial_proxy_on) {
-                    (true, true) => "AdGod — 保护与代理已开启",
-                    (true, false) => "AdGod — 保护已开启",
-                    (false, true) => "AdGod — 仅代理已开启",
-                    (false, false) => "AdGod — 已暂停",
+                .tooltip(if initial_enabled {
+                    "AdGod — 保护已开启"
+                } else {
+                    "AdGod — 已暂停"
                 })
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -164,125 +159,12 @@ pub fn run() {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let st = app_handle.state::<AppState>();
-                            let mut cfg = st.snapshot_settings();
-                            let next_on = !cfg.protection_enabled;
-                            if next_on {
-                                if let Some(ext) = win_proxy::detect_external_system_proxy(
-                                    &st.data_dir,
-                                    &cfg.network.proxy_host,
-                                    cfg.network.proxy_port,
-                                ) {
-                                    cfg.outbound_proxy.auto_detected_proxy = Some(ext);
-                                }
-                                if let Err(err) = st
-                                    .proxy
-                                    .ensure_started(
-                                        cfg.network.proxy_host.clone(),
-                                        cfg.network.proxy_port,
-                                    )
+                            let next_on = !st.snapshot_settings().protection_enabled;
+                            if let Err(err) =
+                                commands::toggle_protection_shared(&app_handle, st.inner(), next_on)
                                     .await
-                                {
-                                    tracing::error!("Tray toggle failed to start proxy: {err}");
-                                    return;
-                                }
-                            }
-                            cfg.protection_enabled = next_on;
-                            let st_save = st.inner().clone();
-                            let saved_res = tokio::task::spawn_blocking(move || {
-                                st_save.save_light(cfg, true)
-                            })
-                            .await;
-                            if let Ok(Ok(saved)) = saved_res {
-                                if saved.network.manage_system_proxy {
-                                    let need_proxy =
-                                        saved.protection_enabled || saved.outbound_proxy.enabled;
-                                    let dd = st.data_dir.clone();
-                                    if need_proxy {
-                                        let h = saved.network.proxy_host.clone();
-                                        let p = saved.network.proxy_port;
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            win_proxy::enable_system_proxy(&dd, &h, p)
-                                        })
-                                        .await;
-                                    } else {
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            win_proxy::restore_system_proxy(&dd)
-                                        })
-                                        .await;
-                                    }
-                                }
-                                update_tray_visual(
-                                    &app_handle,
-                                    saved.protection_enabled,
-                                    saved.outbound_proxy.enabled,
-                                );
-                                let _ = app_handle.emit("protection-changed", next_on);
-                            }
-                        });
-                    }
-                    "toggle-proxy" => {
-                        let app_handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let st = app_handle.state::<AppState>();
-                            let mut cfg = st.snapshot_settings();
-                            let next_on = !cfg.outbound_proxy.enabled;
-                            if next_on {
-                                if cfg.outbound_proxy.mode == config::models::OutboundMode::Direct {
-                                    let has_explicit = !cfg.outbound_proxy.nodes.is_empty()
-                                        || !cfg.outbound_proxy.profiles.is_empty()
-                                        || cfg.outbound_proxy.clash_api.enabled
-                                        || cfg.outbound_proxy.managed_core.enabled;
-                                    cfg.outbound_proxy.mode = if has_explicit {
-                                        config::models::OutboundMode::Rules
-                                    } else {
-                                        config::models::OutboundMode::AutoChain
-                                    };
-                                }
-                                if let Err(err) = st
-                                    .proxy
-                                    .ensure_started(
-                                        cfg.network.proxy_host.clone(),
-                                        cfg.network.proxy_port,
-                                    )
-                                    .await
-                                {
-                                    tracing::error!("Tray proxy toggle failed to bind port: {err}");
-                                    return;
-                                }
-                            } else {
-                                st.core_runner.stop();
-                            }
-                            cfg.outbound_proxy.enabled = next_on;
-                            let st_save = st.inner().clone();
-                            let saved_res = tokio::task::spawn_blocking(move || {
-                                st_save.save_light(cfg, true)
-                            })
-                            .await;
-                            if let Ok(Ok(saved)) = saved_res {
-                                if saved.network.manage_system_proxy {
-                                    let need_proxy =
-                                        saved.protection_enabled || saved.outbound_proxy.enabled;
-                                    let dd = st.data_dir.clone();
-                                    if need_proxy {
-                                        let h = saved.network.proxy_host.clone();
-                                        let p = saved.network.proxy_port;
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            win_proxy::enable_system_proxy(&dd, &h, p)
-                                        })
-                                        .await;
-                                    } else {
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            win_proxy::restore_system_proxy(&dd)
-                                        })
-                                        .await;
-                                    }
-                                }
-                                update_tray_visual(
-                                    &app_handle,
-                                    saved.protection_enabled,
-                                    saved.outbound_proxy.enabled,
-                                );
-                                let _ = app_handle.emit("proxy-changed", next_on);
+                            {
+                                tracing::error!("Tray toggle failed: {err}");
                             }
                         });
                     }
@@ -308,7 +190,6 @@ pub fn run() {
                     }
                     "quit" => {
                         let st = app.state::<AppState>();
-                        st.core_runner.stop();
                         let _ = win_proxy::restore_system_proxy(&st.data_dir);
                         app.exit(0);
                     }
@@ -319,10 +200,22 @@ pub fn run() {
             // 3. Compile downloaded external filter lists in background right after window opens
             state_for_setup.spawn_background_adblock_load(Some(app.handle().clone()));
 
-            // 4. Start local HTTP/HTTPS proxy & local DNS server on startup
+            // 4. Start local HTTP/HTTPS proxy, local DNS server & extension Bridge API on startup
             let startup_state = state_for_setup.clone();
+            let app_handle_for_bridge = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let cfg = startup_state.snapshot_settings();
+                if let Err(err) = startup_state
+                    .bridge
+                    .ensure_started(
+                        cfg.network.bridge_port,
+                        startup_state.clone(),
+                        Some(app_handle_for_bridge),
+                    )
+                    .await
+                {
+                    tracing::warn!("Startup desktop bridge bind failed: {err}");
+                }
                 if cfg.dns.enabled {
                     startup_state.dns.start_listener(cfg.dns.listen_port).await;
                 }
@@ -332,9 +225,7 @@ pub fn run() {
                     .await
                 {
                     Ok(()) => {
-                        if (cfg.protection_enabled || cfg.outbound_proxy.enabled)
-                            && cfg.network.manage_system_proxy
-                        {
+                        if cfg.protection_enabled && cfg.network.manage_system_proxy {
                             let _ = win_proxy::enable_system_proxy(
                                 &startup_state.data_dir,
                                 &cfg.network.proxy_host,
@@ -346,16 +237,45 @@ pub fn run() {
                         tracing::error!("Startup proxy bind failed: {err}");
                     }
                 }
-                if cfg.outbound_proxy.enabled
-                    && cfg.outbound_proxy.managed_core.enabled
-                    && !cfg.outbound_proxy.nodes.is_empty()
+                // Initial anti-conflict local upstream proxy probe (detects Clash/FlClash/v2rayN even in non-system-proxy mode)
+                if cfg.outbound_proxy.auto_chain
+                    && cfg.outbound_proxy.manual_proxy.trim().is_empty()
                 {
-                    if let Err(err) = startup_state
-                        .core_runner
-                        .start(&startup_state.data_dir, &cfg)
-                        .await
+                    let detected = proxy::outbound::detect_running_local_proxy(
+                        &startup_state.data_dir,
+                        &cfg.network.proxy_host,
+                        cfg.network.proxy_port,
+                    )
+                    .await;
+                    startup_state.update_detected_proxy_runtime(detected);
+                }
+            });
+
+            // 5. Anti-conflict upstream proxy watcher (every 5s, read-only against Windows registry)
+            let watch_state = state_for_setup.clone();
+            let app_watch = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let cfg = watch_state.snapshot_settings();
+                    if !cfg.outbound_proxy.auto_chain
+                        || !cfg.outbound_proxy.manual_proxy.trim().is_empty()
                     {
-                        tracing::warn!("Startup managed core auto-start failed: {err}");
+                        continue;
+                    }
+                    if let Some(ref cur) = cfg.outbound_proxy.auto_detected_proxy {
+                        if proxy::outbound::is_proxy_uri_listening(cur).await {
+                            continue;
+                        }
+                    }
+                    let next = proxy::outbound::detect_running_local_proxy(
+                        &watch_state.data_dir,
+                        &cfg.network.proxy_host,
+                        cfg.network.proxy_port,
+                    )
+                    .await;
+                    if watch_state.update_detected_proxy_runtime(next) {
+                        let _ = app_watch.emit("settings-synced", true);
                     }
                 }
             });
@@ -394,7 +314,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard_state,
             commands::toggle_protection,
-            commands::toggle_proxy,
             commands::update_settings,
             commands::set_window_theme,
             commands::emergency_reset_proxy,
@@ -441,20 +360,8 @@ pub fn run() {
             commands::clear_statistics,
             commands::update_outbound_proxy,
             commands::detect_local_proxy,
-            commands::test_outbound_proxy,
-            commands::import_proxy_uri,
-            commands::import_proxy_subscription,
-            commands::refresh_proxy_subscription,
-            commands::delete_proxy_subscription,
-            commands::delete_proxy_node,
-            commands::select_proxy_node,
-            commands::test_proxy_node_latency,
-            commands::batch_test_proxy_latencies,
-            commands::sync_clash_api_proxies,
-            commands::set_clash_api_mode,
-            commands::get_managed_core_status,
-            commands::start_managed_core,
-            commands::stop_managed_core,
+            commands::test_upstream_proxy,
+            commands::open_local_path,
             commands::export_diagnostics,
         ])
         .build(tauri::generate_context!())
@@ -462,7 +369,7 @@ pub fn run() {
 
     app.run(move |_handle, event| {
         if let RunEvent::Exit = event {
-            state_for_exit.core_runner.stop();
+            state_for_exit.bridge.stop();
             state_for_exit.proxy.stop();
             state_for_exit.dns.stop_listener();
             let _ = win_proxy::restore_system_proxy(&state_for_exit.data_dir);

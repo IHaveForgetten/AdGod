@@ -1,8 +1,7 @@
-use crate::config::models::{
-    AppSettings, OutboundMode, OutboundProtocol, OutboundProxyProfile, ProxyNode,
-};
+use crate::config::models::{AppSettings, OutboundProtocol};
 use base64::Engine as _;
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -19,45 +18,6 @@ pub struct OutboundTarget {
 }
 
 impl OutboundTarget {
-    pub fn from_profile(p: &OutboundProxyProfile) -> Self {
-        Self {
-            protocol: p.protocol.clone(),
-            host: p.host.trim().to_string(),
-            port: p.port,
-            username: p.username.clone().filter(|s| !s.is_empty()),
-            password: p.password.clone().filter(|s| !s.is_empty()),
-            label: if p.name.trim().is_empty() {
-                format!("{}:{}", p.host.trim(), p.port)
-            } else {
-                p.name.clone()
-            },
-        }
-    }
-
-    pub fn from_node(node: &ProxyNode) -> Option<Self> {
-        let proto = match node.protocol.to_ascii_lowercase().as_str() {
-            "http" => OutboundProtocol::Http,
-            "https" => OutboundProtocol::Https,
-            "socks5" | "socks5h" | "socks" => OutboundProtocol::Socks5,
-            _ => return None,
-        };
-        if node.server.trim().is_empty() || node.port == 0 {
-            return None;
-        }
-        Some(Self {
-            protocol: proto,
-            host: node.server.trim().to_string(),
-            port: node.port,
-            username: node.username.clone().filter(|s| !s.is_empty()),
-            password: node.password.clone().filter(|s| !s.is_empty()),
-            label: if node.name.trim().is_empty() {
-                format!("{}:{}", node.server.trim(), node.port)
-            } else {
-                node.name.clone()
-            },
-        })
-    }
-
     pub fn parse_uri(input: &str) -> Result<Self, String> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
@@ -91,7 +51,12 @@ impl OutboundTarget {
             Some(parsed.username().to_string())
         };
         let password = parsed.password().map(String::from);
-        let label = format!("{host}:{port}");
+        let scheme = match protocol {
+            OutboundProtocol::Http => "http",
+            OutboundProtocol::Https => "https",
+            OutboundProtocol::Socks5 => "socks5",
+        };
+        let label = format!("{scheme}://{host}:{port}");
         Ok(Self {
             protocol,
             host,
@@ -152,25 +117,14 @@ pub fn is_lan_or_loopback(host: &str) -> bool {
                     || v4.is_unspecified()
             }
             IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local() || v6.is_unicast_link_local()
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
             }
         };
     }
     false
-}
-
-fn match_domain_pattern(pattern: &str, host: &str) -> bool {
-    let p = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
-    if p.is_empty() {
-        return false;
-    }
-    if let Some(suffix) = p.strip_prefix("*.") {
-        return host == suffix || host.ends_with(&format!(".{suffix}"));
-    }
-    if let Some(prefix) = p.strip_suffix(".*") {
-        return host.starts_with(&format!("{prefix}."));
-    }
-    host == p || host.ends_with(&format!(".{p}"))
 }
 
 pub fn resolve_active_target(settings: &AppSettings) -> Option<OutboundTarget> {
@@ -178,86 +132,14 @@ pub fn resolve_active_target(settings: &AppSettings) -> Option<OutboundTarget> {
     let self_host = &settings.network.proxy_host;
     let self_port = settings.network.proxy_port;
 
-    if !ob.enabled || ob.mode == OutboundMode::Direct {
-        return None;
-    }
-
-    let selected_node_name = ob
-        .selected_node_id
-        .as_deref()
-        .and_then(|id| ob.nodes.iter().find(|n| n.id == id))
-        .map(|n| n.name.clone());
-
-    // Priority 1: Managed local Mihomo core
-    let candidate = if ob.managed_core.enabled && ob.managed_core.mixed_port > 0 {
-        Some(OutboundTarget {
-            protocol: OutboundProtocol::Http,
-            host: "127.0.0.1".into(),
-            port: ob.managed_core.mixed_port,
-            username: None,
-            password: None,
-            label: selected_node_name
-                .map(|n| format!("Core · {n}"))
-                .unwrap_or_else(|| format!("Mihomo :{}", ob.managed_core.mixed_port)),
-        })
-    // Priority 2: External Clash / Mihomo Controller API linked proxy port
-    } else if ob.clash_api.enabled {
-        let port_target = ob.clash_api.proxy_port.filter(|&p| p > 0).map(|p| {
-            OutboundTarget {
-                protocol: OutboundProtocol::Http,
-                host: "127.0.0.1".into(),
-                port: p,
-                username: None,
-                password: None,
-                label: ob
-                    .selected_group_name
-                    .as_deref()
-                    .and_then(|gn| ob.groups.iter().find(|g| g.name == gn))
-                    .map(|g| format!("Clash · {}", g.selected))
-                    .unwrap_or_else(|| format!("Clash :{p}")),
-            }
-        });
-        port_target.or_else(|| {
-            ob.auto_detected_proxy
-                .as_deref()
-                .and_then(|u| OutboundTarget::parse_uri(u).ok())
-        })
+    let candidate = if !ob.manual_proxy.trim().is_empty() {
+        OutboundTarget::parse_uri(&ob.manual_proxy).ok()
+    } else if ob.auto_chain {
+        ob.auto_detected_proxy
+            .as_deref()
+            .and_then(|u| OutboundTarget::parse_uri(u).ok())
     } else {
-        match ob.mode {
-            OutboundMode::Direct => return None,
-            OutboundMode::AutoChain => ob
-                .auto_detected_proxy
-                .as_deref()
-                .and_then(|u| OutboundTarget::parse_uri(u).ok())
-                .or_else(|| {
-                    ob.selected_node_id
-                        .as_deref()
-                        .and_then(|id| ob.nodes.iter().find(|n| n.id == id))
-                        .and_then(OutboundTarget::from_node)
-                })
-                .or_else(|| {
-                    ob.selected_profile_id
-                        .as_deref()
-                        .and_then(|id| ob.profiles.iter().find(|p| p.id == id))
-                        .map(OutboundTarget::from_profile)
-                }),
-            OutboundMode::Global | OutboundMode::Rules => ob
-                .selected_node_id
-                .as_deref()
-                .and_then(|id| ob.nodes.iter().find(|n| n.id == id))
-                .and_then(OutboundTarget::from_node)
-                .or_else(|| {
-                    ob.selected_profile_id
-                        .as_deref()
-                        .and_then(|id| ob.profiles.iter().find(|p| p.id == id))
-                        .map(OutboundTarget::from_profile)
-                })
-                .or_else(|| {
-                    ob.auto_detected_proxy
-                        .as_deref()
-                        .and_then(|u| OutboundTarget::parse_uri(u).ok())
-                }),
-        }
+        None
     }?;
 
     if candidate.is_self_loop(self_host, self_port) {
@@ -266,25 +148,7 @@ pub fn resolve_active_target(settings: &AppSettings) -> Option<OutboundTarget> {
     Some(candidate)
 }
 
-pub async fn test_tcp_latency(host: &str, port: u16) -> Result<u64, String> {
-    if host.trim().is_empty() || port == 0 {
-        return Err("节点地址或端口无效".into());
-    }
-    let start = Instant::now();
-    let res = tokio::time::timeout(
-        Duration::from_secs(4),
-        TcpStream::connect((host.trim(), port)),
-    )
-    .await;
-    match res {
-        Ok(Ok(_stream)) => Ok(start.elapsed().as_millis() as u64),
-        Ok(Err(e)) => Err(format!("TCP 连接失败: {e}")),
-        Err(_) => Err("TCP 连接超时".into()),
-    }
-}
-
 pub fn should_use_proxy(host: &str, settings: &AppSettings) -> bool {
-    let ob = &settings.outbound_proxy;
     if resolve_active_target(settings).is_none() {
         return false;
     }
@@ -294,28 +158,10 @@ pub fn should_use_proxy(host: &str, settings: &AppSettings) -> bool {
         .trim_matches(['[', ']'])
         .to_ascii_lowercase();
 
-    if ob.bypass_lan && is_lan_or_loopback(&clean) {
+    if settings.outbound_proxy.bypass_lan && is_lan_or_loopback(&clean) {
         return false;
     }
-
-    match ob.mode {
-        OutboundMode::Direct => false,
-        OutboundMode::AutoChain | OutboundMode::Global => {
-            !ob.direct_domains.iter().any(|p| match_domain_pattern(p, &clean))
-        }
-        OutboundMode::Rules => {
-            if ob.proxy_domains.iter().any(|p| match_domain_pattern(p, &clean)) {
-                return true;
-            }
-            if ob.direct_domains.iter().any(|p| match_domain_pattern(p, &clean)) {
-                return false;
-            }
-            if ob.bypass_china_cn && (clean == "cn" || clean.ends_with(".cn")) {
-                return false;
-            }
-            true
-        }
-    }
+    true
 }
 
 pub fn active_internal_proxy_url(settings: &AppSettings) -> Option<String> {
@@ -323,6 +169,66 @@ pub fn active_internal_proxy_url(settings: &AppSettings) -> Option<String> {
         return None;
     }
     resolve_active_target(settings).map(|t| t.to_reqwest_url())
+}
+
+pub async fn is_proxy_uri_listening(uri: &str) -> bool {
+    let Ok(target) = OutboundTarget::parse_uri(uri) else {
+        return false;
+    };
+    let addr = if target.host.contains(':') && !target.host.starts_with('[') {
+        format!("[{}]:{}", target.host, target.port)
+    } else {
+        format!("{}:{}", target.host, target.port)
+    };
+    tokio::time::timeout(Duration::from_millis(150), TcpStream::connect(&addr))
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false)
+}
+
+pub async fn probe_common_local_ports(self_port: u16) -> Option<String> {
+    const PORTS: &[u16] = &[7890, 7897, 7891, 10809, 10808, 1080, 1087, 2080, 1081];
+    for &p in PORTS {
+        if p == self_port {
+            continue;
+        }
+        let addr = format!("127.0.0.1:{p}");
+        if tokio::time::timeout(Duration::from_millis(120), TcpStream::connect(&addr))
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false)
+        {
+            let scheme = if matches!(p, 1080 | 10808 | 1081) {
+                "socks5"
+            } else {
+                "http"
+            };
+            return Some(format!("{scheme}://127.0.0.1:{p}"));
+        }
+    }
+    None
+}
+
+pub async fn detect_running_local_proxy(
+    data_dir: &Path,
+    self_host: &str,
+    self_port: u16,
+) -> Option<String> {
+    let dd = data_dir.to_path_buf();
+    let sh = self_host.to_string();
+    let ext = tokio::task::spawn_blocking(move || {
+        crate::system::win_proxy::detect_external_system_proxy(&dd, &sh, self_port)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(found) = ext {
+        if is_proxy_uri_listening(&found).await {
+            return Some(found);
+        }
+    }
+    probe_common_local_ports(self_port).await
 }
 
 pub async fn connect_tcp_for_host(
@@ -341,7 +247,7 @@ pub async fn connect_tcp_for_host(
                 Ok(Ok(stream)) => return Ok((stream, true)),
                 Ok(Err(e)) => {
                     tracing::warn!(
-                        "Outbound proxy {} failed for {host}:{port}: {e}",
+                        "Upstream proxy {} failed for {host}:{port}: {e}",
                         target.label
                     );
                     if !settings.outbound_proxy.fallback_to_direct {
@@ -350,7 +256,7 @@ pub async fn connect_tcp_for_host(
                 }
                 Err(_) => {
                     tracing::warn!(
-                        "Outbound proxy {} timed out for {host}:{port}",
+                        "Upstream proxy {} timed out for {host}:{port}",
                         target.label
                     );
                     if !settings.outbound_proxy.fallback_to_direct {
@@ -488,7 +394,6 @@ async fn connect_via_socks5_proxy(
         return Err("SOCKS5 服务器拒绝认证方式".into());
     }
 
-    // Send CONNECT with domain ATYP=0x03 for remote DNS
     let clean_host = host.trim_matches(['[', ']']).as_bytes();
     if clean_host.len() > 255 {
         return Err("目标域名过长".into());
@@ -537,8 +442,12 @@ pub async fn test_outbound_target(target: &OutboundTarget) -> Result<u64, String
         .map_err(|e| format!("创建测试客户端失败: {e}"))?;
 
     let start = Instant::now();
-    let res = client.head("http://www.gstatic.com/generate_204").send().await;
-    if res.is_ok() {
+    if client
+        .head("http://www.gstatic.com/generate_204")
+        .send()
+        .await
+        .is_ok()
+    {
         return Ok(start.elapsed().as_millis() as u64);
     }
     let start2 = Instant::now();
@@ -550,27 +459,12 @@ pub async fn test_outbound_target(target: &OutboundTarget) -> Result<u64, String
     Ok(start2.elapsed().as_millis() as u64)
 }
 
-pub async fn probe_common_local_ports(self_port: u16) -> Option<String> {
-    const PORTS: &[u16] = &[7890, 7897, 10809, 10808, 1080, 1087];
-    for &p in PORTS {
-        if p == self_port {
-            continue;
-        }
-        let addr = format!("127.0.0.1:{p}");
-        if tokio::time::timeout(Duration::from_millis(120), TcpStream::connect(&addr))
-            .await
-            .map(|r| r.is_ok())
-            .unwrap_or(false)
-        {
-            let scheme = if p == 1080 || p == 10808 {
-                "socks5"
-            } else {
-                "http"
-            };
-            return Some(format!("{scheme}://127.0.0.1:{p}"));
-        }
+pub async fn test_upstream_uri(uri: &str, self_host: &str, self_port: u16) -> Result<u64, String> {
+    let target = OutboundTarget::parse_uri(uri)?;
+    if target.is_self_loop(self_host, self_port) {
+        return Err("不能将 AdGod 自身监听端口设为上游代理（会造成回环）".into());
     }
-    None
+    test_outbound_target(&target).await
 }
 
 #[cfg(test)]
@@ -594,51 +488,34 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_all_four_routing_modes() {
+    fn resolves_auto_chain_and_manual_proxy_with_lan_bypass() {
         let mut settings = AppSettings::default();
-        settings.outbound_proxy.enabled = true;
+        settings.outbound_proxy.auto_chain = true;
         settings.outbound_proxy.auto_detected_proxy = Some("http://127.0.0.1:7890".into());
 
-        // AutoChain: LAN bypassed, internet proxied
-        settings.outbound_proxy.mode = OutboundMode::AutoChain;
+        assert_eq!(
+            resolve_active_target(&settings).unwrap().label,
+            "http://127.0.0.1:7890"
+        );
         assert!(!should_use_proxy("127.0.0.1", &settings));
         assert!(!should_use_proxy("192.168.1.5", &settings));
         assert!(should_use_proxy("example.com", &settings));
 
-        // Direct: never proxied
-        settings.outbound_proxy.mode = OutboundMode::Direct;
+        // Manual proxy overrides auto-detected proxy
+        settings.outbound_proxy.manual_proxy = "socks5://127.0.0.1:10808".into();
+        assert_eq!(
+            resolve_active_target(&settings).unwrap().label,
+            "socks5://127.0.0.1:10808"
+        );
+
+        // Self-loop manual proxy is safely rejected
+        settings.outbound_proxy.manual_proxy = "http://127.0.0.1:18080".into();
+        assert!(resolve_active_target(&settings).is_none());
+
+        // Auto-chain off + empty manual proxy -> direct
+        settings.outbound_proxy.manual_proxy.clear();
+        settings.outbound_proxy.auto_chain = false;
+        assert!(resolve_active_target(&settings).is_none());
         assert!(!should_use_proxy("example.com", &settings));
-
-        // Rules: .cn direct, google.com proxied
-        settings.outbound_proxy.mode = OutboundMode::Rules;
-        settings.outbound_proxy.bypass_china_cn = true;
-        assert!(!should_use_proxy("www.gov.cn", &settings));
-        assert!(should_use_proxy("www.google.com", &settings));
-        assert!(should_use_proxy("unknown-global.org", &settings));
-
-        // Global: ignores .cn unless explicitly in direct_domains
-        settings.outbound_proxy.mode = OutboundMode::Global;
-        settings.outbound_proxy.direct_domains = vec!["localhost".into()];
-        assert!(should_use_proxy("www.gov.cn", &settings));
-        assert!(!should_use_proxy("localhost", &settings));
-    }
-
-    #[test]
-    fn disabled_outbound_proxy_always_returns_none() {
-        let mut settings = AppSettings::default();
-        settings.outbound_proxy.enabled = false;
-        settings.outbound_proxy.mode = OutboundMode::Global;
-        settings.outbound_proxy.auto_detected_proxy = Some("http://127.0.0.1:7890".into());
-        assert!(resolve_active_target(&settings).is_none());
-        assert!(!should_use_proxy("www.google.com", &settings));
-
-        settings.outbound_proxy.managed_core.enabled = true;
-        settings.outbound_proxy.managed_core.mixed_port = 17890;
-        assert!(resolve_active_target(&settings).is_none());
-
-        settings.outbound_proxy.managed_core.enabled = false;
-        settings.outbound_proxy.clash_api.enabled = true;
-        settings.outbound_proxy.clash_api.proxy_port = Some(7890);
-        assert!(resolve_active_target(&settings).is_none());
     }
 }

@@ -8,6 +8,8 @@ import {
   ShieldCheck,
   RotateCcw,
   Plus,
+  Waypoints,
+  Activity,
 } from "lucide-react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { enable as enableAutostart, disable as disableAutostart } from "@tauri-apps/plugin-autostart";
@@ -16,6 +18,7 @@ import type {
   AppSettings,
   DashboardSnapshot,
   NetworkSettings,
+  OutboundProxySettings,
   ThemeMode,
 } from "../types/ipc";
 import { FluentToggle } from "../components/FluentToggle";
@@ -26,6 +29,9 @@ interface SettingsPageProps {
   osDark: boolean;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onUpdateNetwork: (next: NetworkSettings) => Promise<void>;
+  onUpdateOutbound: (next: OutboundProxySettings) => Promise<void>;
+  onDetectProxy: () => Promise<string | null>;
+  onTestUpstream: (uri: string) => Promise<number | null>;
   onThemeChange: (mode: ThemeMode) => void;
   onInstallCa: () => Promise<void>;
   onUninstallCa: () => Promise<void>;
@@ -45,6 +51,9 @@ export function SettingsPage({
   osDark,
   onSaveSettings,
   onUpdateNetwork,
+  onUpdateOutbound,
+  onDetectProxy,
+  onTestUpstream,
   onThemeChange,
   onInstallCa,
   onUninstallCa,
@@ -56,8 +65,12 @@ export function SettingsPage({
   onEmergencyResetProxy,
 }: SettingsPageProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
-  const { settings, certStatus } = snapshot;
+  const { settings, certStatus, chainedUpstream } = snapshot;
+  const ob = settings.outboundProxy;
   const [portInput, setPortInput] = useState(String(settings.network.proxyPort));
+  const [manualProxyInput, setManualProxyInput] = useState(ob.manualProxy ?? "");
+  const [detecting, setDetecting] = useState(false);
+  const [testingUpstream, setTestingUpstream] = useState(false);
   const [newExcl, setNewExcl] = useState("");
 
   const patchGeneral = (partial: Partial<AppSettings["general"]>) => {
@@ -314,6 +327,144 @@ export function SettingsPage({
               }
               ariaLabel={dict.settings.builtinExclusions}
             />
+          </div>
+
+          {/* Anti-Conflict Upstream Proxy Auto-Chaining Card */}
+          <div className="card">
+            <div className="inline-row" style={{ marginBottom: 10 }}>
+              <span
+                className="metric-icon-box"
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  background: chainedUpstream ? "var(--accent-soft)" : "var(--bg-hover)",
+                  color: chainedUpstream ? "var(--accent)" : "var(--text-muted)",
+                }}
+              >
+                <Waypoints size={18} />
+              </span>
+              <div style={{ flex: 1 }}>
+                <div className="row-title">{dict.settings.antiConflictTitle}</div>
+                <div className="row-desc">
+                  {chainedUpstream
+                    ? `${dict.settings.antiConflictDetected}: ${chainedUpstream}`
+                    : dict.settings.antiConflictDirect}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={detecting}
+                onClick={async () => {
+                  setDetecting(true);
+                  try {
+                    await onDetectProxy();
+                  } finally {
+                    setDetecting(false);
+                  }
+                }}
+              >
+                <RefreshCw size={13} className={detecting ? "spin" : undefined} />
+                {dict.settings.antiConflictRedetect}
+              </button>
+            </div>
+
+            <div className="stack-sm">
+              <div className="inline-row" style={{ padding: "4px 0" }}>
+                <div style={{ flex: 1 }}>
+                  <div className="row-title" style={{ fontSize: 13 }}>
+                    {dict.settings.antiConflictAutoChain}
+                  </div>
+                  <div className="row-desc">{dict.settings.antiConflictAutoChainDesc}</div>
+                </div>
+                <FluentToggle
+                  checked={ob.autoChain}
+                  onChange={(v) => onUpdateOutbound({ ...ob, autoChain: v })}
+                  ariaLabel={dict.settings.antiConflictAutoChain}
+                />
+              </div>
+
+              <div className="inline-row" style={{ gap: 8 }}>
+                <input
+                  type="text"
+                  className="input mono"
+                  style={{ flex: 1 }}
+                  placeholder={dict.settings.antiConflictManualPlaceholder}
+                  value={manualProxyInput}
+                  onChange={(e) => setManualProxyInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() =>
+                    onUpdateOutbound({ ...ob, manualProxy: manualProxyInput.trim() })
+                  }
+                >
+                  {dict.adBlocker.save}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={testingUpstream || !(manualProxyInput.trim() || chainedUpstream)}
+                  onClick={async () => {
+                    const uri = manualProxyInput.trim() || chainedUpstream || "";
+                    if (!uri) return;
+                    setTestingUpstream(true);
+                    try {
+                      await onTestUpstream(uri);
+                    } finally {
+                      setTestingUpstream(false);
+                    }
+                  }}
+                >
+                  <Activity size={13} className={testingUpstream ? "spin" : undefined} />
+                  {dict.settings.antiConflictTest}
+                </button>
+              </div>
+
+              <div className="inline-row" style={{ padding: "4px 0" }}>
+                <div style={{ flex: 1 }}>
+                  <div className="row-title" style={{ fontSize: 13 }}>
+                    {dict.settings.antiConflictBypassLan}
+                  </div>
+                  <div className="row-desc">{dict.settings.antiConflictBypassLanDesc}</div>
+                </div>
+                <FluentToggle
+                  checked={ob.bypassLan}
+                  onChange={(v) => onUpdateOutbound({ ...ob, bypassLan: v })}
+                  ariaLabel={dict.settings.antiConflictBypassLan}
+                />
+              </div>
+
+              <div className="inline-row" style={{ padding: "4px 0" }}>
+                <div style={{ flex: 1 }}>
+                  <div className="row-title" style={{ fontSize: 13 }}>
+                    {dict.settings.antiConflictFallback}
+                  </div>
+                  <div className="row-desc">{dict.settings.antiConflictFallbackDesc}</div>
+                </div>
+                <FluentToggle
+                  checked={ob.fallbackToDirect}
+                  onChange={(v) => onUpdateOutbound({ ...ob, fallbackToDirect: v })}
+                  ariaLabel={dict.settings.antiConflictFallback}
+                />
+              </div>
+
+              <div className="inline-row" style={{ padding: "4px 0" }}>
+                <div style={{ flex: 1 }}>
+                  <div className="row-title" style={{ fontSize: 13 }}>
+                    {dict.settings.antiConflictInternal}
+                  </div>
+                  <div className="row-desc">{dict.settings.antiConflictInternalDesc}</div>
+                </div>
+                <FluentToggle
+                  checked={ob.proxyInternalTraffic}
+                  onChange={(v) => onUpdateOutbound({ ...ob, proxyInternalTraffic: v })}
+                  ariaLabel={dict.settings.antiConflictInternal}
+                />
+              </div>
+            </div>
           </div>
 
           <div className="card-row">

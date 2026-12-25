@@ -83,7 +83,27 @@ pub const BUILTIN_HTTPS_EXCLUSIONS: &[&str] = &[
     "*.mozilla.org",
     "*.mozilla.com",
     "*.mozilla.net",
+    // AI streaming / strict Cloudflare TLS & SSE sites (bypass MITM body buffering while still routing via proxy)
+    "*.chatgpt.com",
+    "*.openai.com",
+    "*.oaistatic.com",
+    "*.oaiusercontent.com",
+    "*.claude.ai",
+    "*.anthropic.com",
 ];
+
+pub fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !s.is_empty() && parts.last().map(|p| p != &s).unwrap_or(true) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    parts.join(" -> ")
+}
 
 pub fn is_known_trusted_browser(exe_name: &str) -> bool {
     let lower = exe_name.trim().to_ascii_lowercase();
@@ -654,6 +674,7 @@ pub async fn handle_http_request(
 
     strip_hop_by_hop(&mut headers);
     headers.remove(HOST);
+    headers.remove(hyper::header::CONTENT_LENGTH);
 
     // Ensure HTML documents negotiate encodings supported by html_injector (avoid zstd)
     if request_type == "document" {
@@ -695,13 +716,18 @@ pub async fn handle_http_request(
                 r
             }
             Err(e) if cfg_snapshot.outbound_proxy.fallback_to_direct => {
-                tracing::warn!("Upstream proxy {proxy_label} error for {req_host}: {e}; falling back to direct");
+                let proxy_err = format_error_chain(&e);
+                tracing::warn!("Upstream proxy {proxy_label} error for {req_host}: {proxy_err}; falling back to direct");
                 match send_once(&ctx.upstream_direct).await {
                     Ok(r) => {
                         stealth_actions.push("Proxy failed → Direct fallback".into());
                         r
                     }
                     Err(e2) => {
+                        let direct_err = format_error_chain(&e2);
+                        let msg = format!(
+                            "AdGod upstream error (proxy {proxy_label}: {proxy_err}; direct: {direct_err})"
+                        );
                         let dur = start.elapsed().as_millis() as u64;
                         ctx.log_bus.push(FilterLogEvent::new(
                             &proto_label,
@@ -714,7 +740,7 @@ pub async fn handle_http_request(
                             &proc_info.exe_name,
                             &company,
                             &category,
-                            Some(format!("Proxy & direct failed: {e2}")),
+                            Some(msg.clone()),
                             None,
                             stealth_actions,
                             0,
@@ -723,12 +749,14 @@ pub async fn handle_http_request(
                         return Response::builder()
                             .status(StatusCode::BAD_GATEWAY)
                             .header(CONTENT_TYPE, "text/plain; charset=utf-8")
-                            .body(Full::new(Bytes::from(format!("AdGod upstream error: {e2}"))))
+                            .body(Full::new(Bytes::from(msg)))
                             .unwrap();
                     }
                 }
             }
             Err(e) => {
+                let proxy_err = format_error_chain(&e);
+                let msg = format!("AdGod upstream proxy error ({proxy_label}): {proxy_err}");
                 let dur = start.elapsed().as_millis() as u64;
                 ctx.log_bus.push(FilterLogEvent::new(
                     &proto_label,
@@ -741,7 +769,7 @@ pub async fn handle_http_request(
                     &proc_info.exe_name,
                     &company,
                     &category,
-                    Some(format!("Proxy error: {e}")),
+                    Some(msg.clone()),
                     None,
                     stealth_actions,
                     0,
@@ -750,7 +778,7 @@ pub async fn handle_http_request(
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
                     .header(CONTENT_TYPE, "text/plain; charset=utf-8")
-                    .body(Full::new(Bytes::from(format!("AdGod upstream proxy error: {e}"))))
+                    .body(Full::new(Bytes::from(msg)))
                     .unwrap();
             }
         }
@@ -758,6 +786,8 @@ pub async fn handle_http_request(
         match send_once(&ctx.upstream_direct).await {
             Ok(r) => r,
             Err(e) => {
+                let direct_err = format_error_chain(&e);
+                let msg = format!("AdGod upstream error: {direct_err}");
                 let dur = start.elapsed().as_millis() as u64;
                 ctx.log_bus.push(FilterLogEvent::new(
                     &proto_label,
@@ -770,7 +800,7 @@ pub async fn handle_http_request(
                     &proc_info.exe_name,
                     &company,
                     &category,
-                    Some(format!("Upstream error: {e}")),
+                    Some(msg.clone()),
                     None,
                     stealth_actions,
                     0,
@@ -779,7 +809,7 @@ pub async fn handle_http_request(
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
                     .header(CONTENT_TYPE, "text/plain; charset=utf-8")
-                    .body(Full::new(Bytes::from(format!("AdGod upstream error: {e}"))))
+                    .body(Full::new(Bytes::from(msg)))
                     .unwrap();
             }
         }
@@ -989,6 +1019,93 @@ mod tests {
         assert!(tmp.join("pinned_bypass.json").exists());
         assert!(ctx.should_exclude_https("pinned.example.com"));
 
+        // AI streaming & Cloudflare-strict domains bypass MITM body buffering
+        assert!(ctx.should_exclude_https("chatgpt.com"));
+        assert!(ctx.should_exclude_https("ws.chatgpt.com"));
+        assert!(ctx.should_exclude_https("api.openai.com"));
+        assert!(ctx.should_exclude_https("claude.ai"));
+
+        // build_proxied_client returns chained client for auto-detected & manual upstream
+        let mut pcfg = AppSettings::default();
+        pcfg.outbound_proxy.auto_chain = true;
+        pcfg.outbound_proxy.auto_detected_proxy = Some("http://127.0.0.1:7890".into());
+        let built = ProxyContext::build_proxied_client(&pcfg);
+        assert!(built.is_some());
+        assert_eq!(built.unwrap().0, "http://127.0.0.1:7890");
+
+        pcfg.outbound_proxy.manual_proxy = "http://127.0.0.1:7897".into();
+        let built2 = ProxyContext::build_proxied_client(&pcfg);
+        assert_eq!(built2.unwrap().0, "http://127.0.0.1:7897");
+
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn format_error_chain_includes_nested_sources() {
+        #[derive(Debug)]
+        struct Inner(&'static str);
+        impl std::fmt::Display for Inner {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for Inner {}
+
+        #[derive(Debug)]
+        struct Outer(Inner);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("outer failure")
+            }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let err = Outer(Inner("root cause refused"));
+        let msg = format_error_chain(&err);
+        assert!(msg.contains("outer failure"));
+        assert!(msg.contains("root cause refused"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_proxy_smoke_test_google_and_chatgpt() {
+        let proxy_uri = std::env::var("ADGOD_SMOKE_PROXY")
+            .unwrap_or_else(|_| "http://127.0.0.1:7890".into());
+        let mut cfg = AppSettings::default();
+        cfg.outbound_proxy.auto_chain = true;
+        cfg.outbound_proxy.manual_proxy = proxy_uri.clone();
+
+        let (label, client) = ProxyContext::build_proxied_client(&cfg).expect("proxied client");
+        println!("Testing chained upstream via {label}");
+
+        let r1 = client
+            .get("https://www.google.com/generate_204")
+            .send()
+            .await
+            .map_err(|e| format_error_chain(&e))
+            .expect("google generate_204");
+        println!("google status: {}", r1.status());
+        assert_eq!(r1.status(), StatusCode::NO_CONTENT);
+
+        let r2 = client
+            .get("https://chatgpt.com/")
+            .header("User-Agent", "Mozilla/5.0")
+            .send()
+            .await
+            .map_err(|e| format_error_chain(&e))
+            .expect("chatgpt.com");
+        println!("chatgpt status: {}", r2.status());
+        assert!(r2.status().as_u16() < 500);
+
+        let (_stream, used_proxy) =
+            crate::proxy::outbound::connect_tcp_for_host("chatgpt.com", 443, &cfg)
+                .await
+                .expect("CONNECT tunnel to chatgpt.com:443");
+        assert!(used_proxy, "Expected tunnel to use proxy");
+        println!("CONNECT tunnel used_proxy={used_proxy} OK");
     }
 }

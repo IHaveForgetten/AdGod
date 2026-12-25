@@ -911,10 +911,8 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.protection_enabled = true;
         settings.dns.enabled = false;
-        settings.outbound_proxy.enabled = true;
-        settings.outbound_proxy.mode = crate::config::models::OutboundMode::Global;
+        settings.outbound_proxy.auto_chain = true;
         settings.outbound_proxy.bypass_lan = false;
-        settings.outbound_proxy.direct_domains.clear();
         settings.outbound_proxy.auto_detected_proxy = Some(format!("http://127.0.0.1:{up_port}"));
 
         let settings_arc = Arc::new(RwLock::new(settings.clone()));

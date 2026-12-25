@@ -15,7 +15,6 @@ import { FilteringLogPage } from "./pages/FilteringLogPage";
 import { AdBlockerPage } from "./pages/AdBlockerPage";
 import { StealthModePage } from "./pages/StealthModePage";
 import { DnsProtectionPage } from "./pages/DnsProtectionPage";
-import { ProxyPage } from "./pages/ProxyPage";
 import { BrowsingSecurityPage } from "./pages/BrowsingSecurityPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -64,13 +63,6 @@ export function App() {
   const { setTheme, osDark } = useTheme(rg.dashboard?.settings.general.theme ?? "system");
   const dict = getDict(rg.dashboard?.settings.general.language ?? "zh-CN");
 
-  // Silent Clash API auto-sync when enabled
-  useEffect(() => {
-    if (rg.dashboard?.settings.outboundProxy.clashApi.enabled && !rg.clashSnapshot) {
-      rg.syncClashApiProxies(true);
-    }
-  }, [rg.dashboard?.settings.outboundProxy.clashApi.enabled]);
-
   if (rg.loading || !rg.dashboard) {
     return (
       <div
@@ -111,7 +103,6 @@ export function App() {
         dict={dict}
         activePage={activePage}
         protectedOn={snap.settings.protectionEnabled}
-        proxyOn={snap.settings.outboundProxy.enabled}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         onSelect={navigate}
@@ -131,11 +122,8 @@ export function App() {
             <HomePage
               dict={dict}
               snapshot={snap}
-              clashSnapshot={rg.clashSnapshot}
               protectionTransition={rg.protectionTransition}
-              proxyTransition={rg.proxyTransition}
               onToggleProtection={rg.toggleProtection}
-              onToggleProxy={rg.toggleProxy}
               onInstallCa={rg.installRootCa}
               onNavigate={navigate}
             />
@@ -145,8 +133,6 @@ export function App() {
             <ProtectionPage
               dict={dict}
               snapshot={snap}
-              clashSnapshot={rg.clashSnapshot}
-              proxyTransition={rg.proxyTransition}
               onNavigate={navigate}
               onToggleAdBlock={rg.setAdBlockerEnabled}
               onToggleStealth={(v) =>
@@ -161,7 +147,8 @@ export function App() {
               onToggleHttps={(v) =>
                 rg.updateNetwork({ ...snap.settings.network, httpsFiltering: v })
               }
-              onToggleProxy={rg.toggleProxy}
+              onOpenLocalPath={rg.openLocalPath}
+              onNotify={rg.pushToast}
             />
           )}
 
@@ -239,35 +226,6 @@ export function App() {
             />
           )}
 
-          {activePage === "proxy" && (
-            <ProxyPage
-              dict={dict}
-              protectionEnabled={snap.settings.protectionEnabled}
-              proxyTransition={rg.proxyTransition}
-              outbound={snap.settings.outboundProxy}
-              network={snap.settings.network}
-              coreStatus={snap.coreStatus}
-              clashSnapshot={rg.clashSnapshot}
-              onToggleProxy={rg.toggleProxy}
-              onUpdateOutbound={rg.updateOutboundProxy}
-              onUpdateNetwork={rg.updateNetwork}
-              onDetect={rg.detectLocalProxy}
-              onTestProfile={rg.testOutboundProxy}
-              onImportUri={rg.importProxyUri}
-              onImportSubscription={rg.importProxySubscription}
-              onRefreshSubscription={rg.refreshProxySubscription}
-              onDeleteSubscription={rg.deleteProxySubscription}
-              onDeleteNode={rg.deleteProxyNode}
-              onSyncClash={rg.syncClashApiProxies}
-              onSelectNode={rg.selectProxyNode}
-              onTestNodeLatency={rg.testProxyNodeLatency}
-              onBatchTestLatencies={rg.batchTestProxyLatencies}
-              onSetClashMode={rg.setClashApiMode}
-              onStartCore={rg.startManagedCore}
-              onStopCore={rg.stopManagedCore}
-            />
-          )}
-
           {activePage === "browsing-security" && (
             <BrowsingSecurityPage
               dict={dict}
@@ -299,6 +257,9 @@ export function App() {
               osDark={osDark}
               onSaveSettings={rg.saveSettings}
               onUpdateNetwork={rg.updateNetwork}
+              onUpdateOutbound={rg.updateOutboundProxy}
+              onDetectProxy={rg.detectLocalProxy}
+              onTestUpstream={rg.testUpstreamProxy}
               onThemeChange={setTheme}
               onInstallCa={rg.installRootCa}
               onUninstallCa={rg.uninstallRootCa}

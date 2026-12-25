@@ -440,11 +440,17 @@ fn default_true() -> bool {
     true
 }
 
+fn default_bridge_port() -> u16 {
+    18081
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetworkSettings {
     pub proxy_host: String,
     pub proxy_port: u16,
+    #[serde(default = "default_bridge_port")]
+    pub bridge_port: u16,
     pub manage_system_proxy: bool,
     pub https_filtering: bool,
     pub https_exclusions: Vec<String>,
@@ -460,6 +466,7 @@ impl Default for NetworkSettings {
         Self {
             proxy_host: "127.0.0.1".into(),
             proxy_port: 18080,
+            bridge_port: 18081,
             manage_system_proxy: true,
             https_filtering: true,
             https_exclusions: vec![
@@ -510,21 +517,6 @@ pub struct UserScriptItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum OutboundMode {
-    AutoChain,
-    Global,
-    Rules,
-    Direct,
-}
-
-impl Default for OutboundMode {
-    fn default() -> Self {
-        OutboundMode::AutoChain
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum OutboundProtocol {
     Http,
@@ -533,223 +525,31 @@ pub enum OutboundProtocol {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OutboundProxyProfile {
-    pub id: String,
-    pub name: String,
-    pub protocol: OutboundProtocol,
-    pub host: String,
-    pub port: u16,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub last_latency_ms: Option<u64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProxySubscription {
-    pub id: String,
-    pub name: String,
-    pub url: Option<String>,
-    pub node_count: usize,
-    pub last_updated: Option<String>,
-    pub last_error: Option<String>,
-    pub upload_bytes: Option<u64>,
-    pub download_bytes: Option<u64>,
-    pub total_bytes: Option<u64>,
-    pub expire_ts: Option<i64>,
-    pub enabled: bool,
-    #[serde(default)]
-    pub user_agent: Option<String>,
-    #[serde(default)]
-    pub format_hint: Option<String>,
-}
-
-impl Default for ProxySubscription {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            url: None,
-            node_count: 0,
-            last_updated: None,
-            last_error: None,
-            upload_bytes: None,
-            download_bytes: None,
-            total_bytes: None,
-            expire_ts: None,
-            enabled: true,
-            user_agent: None,
-            format_hint: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProxyNode {
-    pub id: String,
-    pub subscription_id: Option<String>,
-    pub name: String,
-    pub protocol: String,
-    pub server: String,
-    pub port: u16,
-    pub region: String,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub raw_clash_config: Option<serde_json::Value>,
-    pub latency_ms: Option<u64>,
-    pub last_error: Option<String>,
-}
-
-impl Default for ProxyNode {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            subscription_id: None,
-            name: String::new(),
-            protocol: "socks5".into(),
-            server: String::new(),
-            port: 0,
-            region: "OTHER".into(),
-            username: None,
-            password: None,
-            raw_clash_config: None,
-            latency_ms: None,
-            last_error: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProxyGroup {
-    pub name: String,
-    pub group_type: String,
-    pub selected: String,
-    pub all: Vec<String>,
-    pub subscription_id: Option<String>,
-}
-
-impl Default for ProxyGroup {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            group_type: "select".into(),
-            selected: String::new(),
-            all: vec![],
-            subscription_id: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ClashApiConfig {
-    pub enabled: bool,
-    pub controller_url: String,
-    pub secret: String,
-    pub proxy_port: Option<u16>,
-}
-
-impl Default for ClashApiConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            controller_url: "http://127.0.0.1:9090".into(),
-            secret: String::new(),
-            proxy_port: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ManagedCoreConfig {
-    pub enabled: bool,
-    pub binary_path: String,
-    pub mixed_port: u16,
-    pub controller_port: u16,
-}
-
-impl Default for ManagedCoreConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            binary_path: String::new(),
-            mixed_port: 17890,
-            controller_port: 19090,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OutboundProxySettings {
+    #[serde(default = "default_true")]
+    pub auto_chain: bool,
     #[serde(default)]
-    pub enabled: bool,
-    pub mode: OutboundMode,
-    pub selected_profile_id: Option<String>,
-    pub profiles: Vec<OutboundProxyProfile>,
+    pub manual_proxy: String,
+    #[serde(default)]
     pub auto_detected_proxy: Option<String>,
+    #[serde(default = "default_true")]
     pub bypass_lan: bool,
-    pub bypass_china_cn: bool,
-    pub direct_domains: Vec<String>,
-    pub proxy_domains: Vec<String>,
+    #[serde(default = "default_true")]
     pub fallback_to_direct: bool,
+    #[serde(default = "default_true")]
     pub proxy_internal_traffic: bool,
-    #[serde(default)]
-    pub subscriptions: Vec<ProxySubscription>,
-    #[serde(default)]
-    pub nodes: Vec<ProxyNode>,
-    #[serde(default)]
-    pub groups: Vec<ProxyGroup>,
-    #[serde(default)]
-    pub selected_node_id: Option<String>,
-    #[serde(default)]
-    pub selected_group_name: Option<String>,
-    #[serde(default)]
-    pub clash_api: ClashApiConfig,
-    #[serde(default)]
-    pub managed_core: ManagedCoreConfig,
 }
 
 impl Default for OutboundProxySettings {
     fn default() -> Self {
         Self {
-            enabled: false,
-            mode: OutboundMode::AutoChain,
-            selected_profile_id: None,
-            profiles: vec![],
+            auto_chain: true,
+            manual_proxy: String::new(),
             auto_detected_proxy: None,
             bypass_lan: true,
-            bypass_china_cn: true,
-            direct_domains: vec!["localhost", "*.local", "*.lan", "*.cn"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            proxy_domains: vec![
-                "*.google.com",
-                "*.googleapis.com",
-                "*.github.com",
-                "*.youtube.com",
-                "*.openai.com",
-                "*.cloudflare.com",
-                "filters.adtidy.org",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
             fallback_to_direct: true,
             proxy_internal_traffic: true,
-            subscriptions: vec![],
-            nodes: vec![],
-            groups: vec![],
-            selected_node_id: None,
-            selected_group_name: None,
-            clash_api: ClashApiConfig::default(),
-            managed_core: ManagedCoreConfig::default(),
         }
     }
 }

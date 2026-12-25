@@ -6,13 +6,15 @@ import {
   GlobeLock,
   ShieldAlert,
   Lock,
-  Waypoints,
   Puzzle,
   ChevronRight,
   X,
+  FolderOpen,
+  Copy,
+  MonitorCheck,
 } from "lucide-react";
 import type { Dict } from "../i18n/zh-CN";
-import type { ClashSyncSnapshot, DashboardSnapshot, PageId } from "../types/ipc";
+import type { DashboardSnapshot, PageId } from "../types/ipc";
 import { formatNumber } from "../types/ipc";
 import { FluentToggle } from "../components/FluentToggle";
 import { useDialogLightDismiss } from "../utils/dialog";
@@ -20,34 +22,50 @@ import { useDialogLightDismiss } from "../utils/dialog";
 interface ProtectionPageProps {
   dict: Dict;
   snapshot: DashboardSnapshot;
-  clashSnapshot: ClashSyncSnapshot | null;
-  proxyTransition: "enabling" | "disabling" | null;
   onNavigate: (page: PageId) => void;
   onToggleAdBlock: (next: boolean) => void;
   onToggleStealth: (next: boolean) => void;
   onToggleDns: (next: boolean) => void;
   onToggleSecurity: (next: boolean) => void;
   onToggleHttps: (next: boolean) => void;
-  onToggleProxy: (next: boolean) => void;
+  onOpenLocalPath: (path: string, selectFile?: boolean) => void;
+  onNotify: (text: string, kind?: "ok" | "err" | "info") => void;
+}
+
+function formatRelativeAgo(tsMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (diffSec < 15) return "刚刚";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  return `${Math.floor(diffSec / 60)}m ago`;
 }
 
 export function ProtectionPage({
   dict,
   snapshot,
-  clashSnapshot,
-  proxyTransition,
   onNavigate,
   onToggleAdBlock,
   onToggleStealth,
   onToggleDns,
   onToggleSecurity,
   onToggleHttps,
-  onToggleProxy,
+  onOpenLocalPath,
+  onNotify,
 }: ProtectionPageProps) {
-  const { settings, certStatus, coreStatus } = snapshot;
+  const { settings, certStatus, extensionIntegration } = snapshot;
   const [extOpen, setExtOpen] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   useDialogLightDismiss(dialogRef);
+
+  const copyPath = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(dict.protection.extCopied, "ok");
+    } catch {
+      onNotify(text, "info");
+    }
+  };
+
+  const connectedCount = extensionIntegration.connectedClients.length;
 
   useEffect(() => {
     const d = dialogRef.current;
@@ -57,26 +75,6 @@ export function ProtectionPage({
   }, [extOpen]);
 
   const activeDns = settings.dns.servers.find((s) => s.id === settings.dns.selectedServerId);
-  const ob = settings.outboundProxy;
-  const activeProxyDesc = (() => {
-    if (!ob.enabled) {
-      return `${dict.proxy.proxyDisabled}${ob.nodes.length > 0 ? ` · ${ob.nodes.length} 节点` : ""}`;
-    }
-    if (clashSnapshot?.connected) {
-      const grp =
-        clashSnapshot.groups.find((g) => g.name === ob.selectedGroupName) ??
-        clashSnapshot.groups[0];
-      return `Clash API · ${grp?.now ?? "已连接"}`;
-    }
-    if (coreStatus.running) {
-      const selNode = ob.nodes.find((n) => n.id === ob.selectedNodeId);
-      return `Mihomo :${coreStatus.mixedPort} · ${selNode?.name ?? "运行中"}`;
-    }
-    if (ob.nodes.length > 0) {
-      return `${ob.nodes.length} 节点 · ${dict.proxy.modes[ob.mode]}`;
-    }
-    return dict.protection.proxyRowDesc;
-  })();
 
   const rows: Array<{
     id: PageId;
@@ -133,15 +131,6 @@ export function ProtectionPage({
       onToggle: onToggleHttps,
     },
     {
-      id: "proxy",
-      title: dict.protection.proxyRowTitle,
-      desc: activeProxyDesc,
-      icon: Waypoints,
-      toggleable: true,
-      checked: settings.outboundProxy.enabled,
-      onToggle: onToggleProxy,
-    },
-    {
       id: "extensions",
       title: dict.protection.extRowTitle,
       desc: `${dict.protection.extRowDesc} · ${settings.extensions.filter((e) => e.enabled).length}/${settings.extensions.length}`,
@@ -170,6 +159,14 @@ export function ProtectionPage({
           <span className="ag-row-desc" style={{ display: "block" }}>
             {dict.protection.browserCardDesc}
           </span>
+        </span>
+        <span
+          className={`badge ${connectedCount > 0 ? "badge-ok" : "badge-info"}`}
+          style={{ marginRight: 6 }}
+        >
+          {connectedCount > 0
+            ? dict.protection.extConnectedCount.replace("{n}", String(connectedCount))
+            : `${dict.protection.extBridgeReady} :${extensionIntegration.bridgePort}`}
         </span>
         <ChevronRight size={18} className="ag-row-chevron" />
       </button>
@@ -206,7 +203,6 @@ export function ProtectionPage({
                   <span className="ag-row-divider" />
                   <FluentToggle
                     checked={Boolean(row.checked)}
-                    loading={row.id === "proxy" && proxyTransition !== null}
                     onChange={row.onToggle}
                     ariaLabel={row.title}
                   />
@@ -238,21 +234,130 @@ export function ProtectionPage({
             {dict.protection.browserDialogDesc}
           </p>
           <div className="stack-sm">
+            {/* Live Bridge & Connected Browsers Card */}
             <div className="card" style={{ padding: "12px 14px" }}>
-              <div className="row-title" style={{ marginBottom: 4 }}>
-                Chrome / Edge (Manifest V3)
+              <div className="inline-row" style={{ marginBottom: 8 }}>
+                <MonitorCheck
+                  size={16}
+                  style={{
+                    color: extensionIntegration.bridgeRunning
+                      ? "var(--accent)"
+                      : "var(--text-muted)",
+                  }}
+                />
+                <span className="row-title" style={{ flex: 1 }}>
+                  {dict.protection.extConnectedBrowsers}
+                </span>
+                <span
+                  className={`badge ${extensionIntegration.bridgeRunning ? "badge-ok" : "badge-warn"}`}
+                >
+                  {extensionIntegration.bridgeRunning
+                    ? dict.protection.extBridgeRunning
+                    : dict.protection.extBridgeStopped}{" "}
+                  (127.0.0.1:{extensionIntegration.bridgePort})
+                </span>
               </div>
-              <code className="mono selectable" style={{ fontSize: 12, color: "var(--accent)" }}>
-                e:\WorkSpace\AdGod\extension\dist
-              </code>
+              {connectedCount === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  {dict.protection.extNoBrowsers}
+                </div>
+              ) : (
+                <div className="stack-sm" style={{ marginTop: 6 }}>
+                  {extensionIntegration.connectedClients.map((client) => (
+                    <div
+                      key={client.clientId}
+                      className="inline-row"
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: 8,
+                        background: "var(--bg-hover)",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600, textTransform: "capitalize" }}>
+                        {client.browser}
+                      </span>
+                      <span className="mono" style={{ color: "var(--text-muted)" }}>
+                        v{client.version}
+                      </span>
+                      <span className="badge badge-ok" style={{ fontSize: 10.5 }}>
+                        {client.mode}
+                      </span>
+                      <span style={{ flex: 1 }} />
+                      <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+                        {formatRelativeAgo(client.lastSeenMs)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 8 }}>
+                {dict.protection.extStandaloneNote}
+              </div>
             </div>
+
+            {/* Chrome / Edge MV3 Card */}
             <div className="card" style={{ padding: "12px 14px" }}>
-              <div className="row-title" style={{ marginBottom: 4 }}>
-                Firefox (Manifest V3)
+              <div className="inline-row" style={{ marginBottom: 4 }}>
+                <div className="row-title" style={{ flex: 1 }}>
+                  Chrome / Edge (Manifest V3)
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void copyPath(extensionIntegration.chromeExtPath)}
+                >
+                  <Copy size={13} />
+                  {dict.protection.extCopyPath}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!extensionIntegration.chromeExtExists}
+                  onClick={() => onOpenLocalPath(extensionIntegration.chromeExtPath, false)}
+                >
+                  <FolderOpen size={13} />
+                  {dict.protection.extOpenFolder}
+                </button>
               </div>
-              <code className="mono selectable" style={{ fontSize: 12, color: "var(--accent)" }}>
-                e:\WorkSpace\AdGod\extension\adgod-firefox.xpi
+              <code className="mono selectable" style={{ fontSize: 12, color: "var(--accent)", wordBreak: "break-all" }}>
+                {extensionIntegration.chromeExtPath}
               </code>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
+                {dict.protection.extChromeHint}
+              </div>
+            </div>
+
+            {/* Firefox MV3 Card */}
+            <div className="card" style={{ padding: "12px 14px" }}>
+              <div className="inline-row" style={{ marginBottom: 4 }}>
+                <div className="row-title" style={{ flex: 1 }}>
+                  Firefox (Manifest V3)
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void copyPath(extensionIntegration.firefoxXpiPath)}
+                >
+                  <Copy size={13} />
+                  {dict.protection.extCopyPath}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!extensionIntegration.firefoxXpiExists}
+                  onClick={() => onOpenLocalPath(extensionIntegration.firefoxXpiPath, true)}
+                >
+                  <FolderOpen size={13} />
+                  {dict.protection.extRevealFile}
+                </button>
+              </div>
+              <code className="mono selectable" style={{ fontSize: 12, color: "var(--accent)", wordBreak: "break-all" }}>
+                {extensionIntegration.firefoxXpiPath}
+              </code>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
+                {dict.protection.extFirefoxHint}
+              </div>
             </div>
           </div>
         </div>

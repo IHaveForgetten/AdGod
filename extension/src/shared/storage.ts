@@ -1,6 +1,7 @@
 import {
   DEFAULT_TRACKING_PARAMS,
   DEFAULT_USER_SCRIPTS,
+  type DesktopBridgeState,
   type ExtensionSettings,
   type ExtensionStats,
   type FilteringLogEntry,
@@ -13,6 +14,27 @@ const STATS_KEY = "rg_stats";
 const LOGS_KEY = "rg_logs";
 const TAB_STATS_KEY = "rg_tab_stats";
 const BYPASSES_KEY = "rg_bypasses";
+const DESKTOP_STATE_KEY = "rg_desktop_state";
+const CLIENT_ID_KEY = "rg_client_id";
+
+export function emptyDesktopState(bridgePort = 18081): DesktopBridgeState {
+  return {
+    connected: false,
+    managingNetwork: false,
+    lastCheckedMs: 0,
+    lastSyncMs: null,
+    version: null,
+    bridgePort,
+    protectionEnabled: false,
+    chainedUpstream: null,
+    totalAdRules: 0,
+    totalDnsRules: 0,
+    userRulesCount: 0,
+    allowlistCount: 0,
+    siteAllowlisted: false,
+    stats24h: null,
+  };
+}
 
 export function defaultSettings(): ExtensionSettings {
   return {
@@ -44,6 +66,11 @@ export function defaultSettings(): ExtensionSettings {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       blockWebrtc: false,
     },
+    desktop: {
+      mode: "auto",
+      bridgePort: 18081,
+      autoSyncRules: true,
+    },
     userScripts: DEFAULT_USER_SCRIPTS,
   };
 }
@@ -72,6 +99,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
     general: { ...def.general, ...(stored.general ?? {}) },
     rulesets: { ...def.rulesets, ...(stored.rulesets ?? {}) },
     stealth: { ...def.stealth, ...(stored.stealth ?? {}) },
+    desktop: { ...def.desktop, ...(stored.desktop ?? {}) },
     subscriptions: Array.isArray(stored.subscriptions) ? stored.subscriptions : [],
     userRules: Array.isArray(stored.userRules) ? stored.userRules : [],
     allowlist: Array.isArray(stored.allowlist) ? stored.allowlist : [],
@@ -141,6 +169,40 @@ export async function getBypasses(): Promise<SessionBypass[]> {
 
 export async function saveBypasses(bypasses: SessionBypass[]): Promise<void> {
   await chrome.storage.session.set({ [BYPASSES_KEY]: bypasses });
+}
+
+export async function getDesktopState(defaultPort = 18081): Promise<DesktopBridgeState> {
+  try {
+    const res = await chrome.storage.session.get(DESKTOP_STATE_KEY);
+    const stored = res[DESKTOP_STATE_KEY] as Partial<DesktopBridgeState> | undefined;
+    if (!stored) return emptyDesktopState(defaultPort);
+    return { ...emptyDesktopState(defaultPort), ...stored };
+  } catch {
+    return emptyDesktopState(defaultPort);
+  }
+}
+
+export async function saveDesktopState(state: DesktopBridgeState): Promise<void> {
+  try {
+    await chrome.storage.session.set({ [DESKTOP_STATE_KEY]: state });
+  } catch {
+    // ignore storage.session unavailable
+  }
+}
+
+export async function getOrCreateClientId(): Promise<string> {
+  try {
+    const res = await chrome.storage.local.get(CLIENT_ID_KEY);
+    const existing = res[CLIENT_ID_KEY];
+    if (typeof existing === "string" && existing.trim().length >= 4) {
+      return existing;
+    }
+    const created = `ext-${Math.random().toString(36).slice(2, 10)}`;
+    await chrome.storage.local.set({ [CLIENT_ID_KEY]: created });
+    return created;
+  } catch {
+    return "ext-default";
+  }
 }
 
 export function isDomainAllowlisted(hostname: string, settings: ExtensionSettings): boolean {

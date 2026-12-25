@@ -1,10 +1,21 @@
 import { useEffect, useState } from "react";
-import { Crosshair, ScrollText, Settings, EyeOff, ShieldAlert, AlertTriangle } from "lucide-react";
+import {
+  Crosshair,
+  ScrollText,
+  Settings,
+  EyeOff,
+  ShieldAlert,
+  AlertTriangle,
+  RefreshCw,
+  MonitorCheck,
+  Unplug,
+} from "lucide-react";
 import { getExtDict } from "../shared/i18n";
 import { isDomainAllowlisted } from "../shared/storage";
 import {
   formatBytes,
   formatNumber,
+  type DesktopBridgeState,
   type ExtensionSettings,
   type ExtensionStats,
   type TabStat,
@@ -14,11 +25,14 @@ import { useExtTheme } from "../shared/useExtTheme";
 export function PopupApp() {
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
   const [stats, setStats] = useState<ExtensionStats | null>(null);
+  const [desktopState, setDesktopState] = useState<DesktopBridgeState | null>(null);
   const [tabStat, setTabStat] = useState<TabStat>({ blocked: 0, bytesSaved: 0 });
   const [activeTabId, setActiveTabId] = useState<number | undefined>(undefined);
   const [hostname, setHostname] = useState("");
   const [restricted, setRestricted] = useState(false);
   const [hasHostPerm, setHasHostPerm] = useState(true);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   useExtTheme(settings?.general.theme ?? "system");
 
@@ -35,16 +49,23 @@ export function PopupApp() {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const tid = tab?.id;
       setActiveTabId(tid);
+      let host = "";
       if (tab?.url && /^https?:\/\//i.test(tab.url)) {
-        setHostname(new URL(tab.url).hostname.toLowerCase());
+        host = new URL(tab.url).hostname.toLowerCase();
+        setHostname(host);
         setRestricted(false);
       } else {
         setRestricted(true);
       }
-      const res = await chrome.runtime.sendMessage({ type: "GET_STATE", tabId: tid });
+      const res = await chrome.runtime.sendMessage({
+        type: "GET_STATE",
+        tabId: tid,
+        domain: host || undefined,
+      });
       if (res?.ok) {
         setSettings(res.settings);
         setStats(res.stats);
+        setDesktopState(res.desktopState ?? null);
         setTabStat(res.tabStat ?? { blocked: 0, bytesSaved: 0 });
       }
     };
@@ -60,15 +81,27 @@ export function PopupApp() {
   }
 
   const dict = getExtDict(settings.general.language);
-  const siteAllowlisted = hostname ? isDomainAllowlisted(hostname, settings) : false;
-  const activeHere = settings.protectionEnabled && !restricted && !siteAllowlisted;
+  const isIntegrated =
+    settings.desktop.mode === "auto" && Boolean(desktopState?.connected);
+  const globalOn = isIntegrated
+    ? Boolean(desktopState?.protectionEnabled)
+    : settings.protectionEnabled;
+  const siteAllowlisted = isIntegrated
+    ? Boolean(desktopState?.siteAllowlisted)
+    : hostname
+      ? isDomainAllowlisted(hostname, settings)
+      : false;
+  const activeHere = globalOn && !restricted && !siteAllowlisted;
 
   const toggleGlobal = async () => {
     const res = await chrome.runtime.sendMessage({
       type: "TOGGLE_GLOBAL",
-      enabled: !settings.protectionEnabled,
+      enabled: !globalOn,
     });
-    if (res?.ok) setSettings(res.settings);
+    if (res?.ok) {
+      setSettings(res.settings);
+      if (res.desktopState) setDesktopState(res.desktopState);
+    }
   };
 
   const toggleSite = async () => {
@@ -81,7 +114,29 @@ export function PopupApp() {
       domain: hostname,
       enabled: siteAllowlisted,
     });
-    if (res?.ok) setSettings(res.settings);
+    if (res?.ok) {
+      setSettings(res.settings);
+      if (res.desktopState) setDesktopState(res.desktopState);
+    }
+  };
+
+  const syncNow = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    setSyncMsg(null);
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "SYNC_WITH_DESKTOP" });
+      if (res?.ok) {
+        setSettings(res.settings);
+        if (res.desktopState) setDesktopState(res.desktopState);
+        setSyncMsg(dict.desktop.syncDone);
+      } else {
+        setSyncMsg(dict.desktop.syncFail);
+      }
+      window.setTimeout(() => setSyncMsg(null), 2200);
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const launchPicker = async () => {
@@ -90,6 +145,21 @@ export function PopupApp() {
   };
 
   const openLog = async () => {
+    if (isIntegrated) {
+      const res = await chrome.runtime.sendMessage({
+        type: "OPEN_DESKTOP_PAGE",
+        page: "filtering-log",
+      });
+      if (res?.ok) {
+        window.close();
+        return;
+      }
+    }
+    await chrome.tabs.create({ url: chrome.runtime.getURL("log/log.html") });
+    window.close();
+  };
+
+  const openLocalLog = async () => {
     await chrome.tabs.create({ url: chrome.runtime.getURL("log/log.html") });
     window.close();
   };
@@ -125,7 +195,7 @@ export function PopupApp() {
           <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
             <path
               d="M16 3L5 7.5V15.5C5 22.6 9.7 27.7 16 29C22.3 27.7 27 22.6 27 15.5V7.5L16 3Z"
-              fill={settings.protectionEnabled ? "#67B279" : "#8A8F98"}
+              fill={globalOn ? "#67B279" : "#8A8F98"}
             />
             <path
               d="M11 16L14.5 19.5L21.5 12.5"
@@ -142,14 +212,14 @@ export function PopupApp() {
           type="button"
           className="toggle"
           role="switch"
-          aria-checked={settings.protectionEnabled}
+          aria-checked={globalOn}
           aria-label={dict.protected}
           onClick={toggleGlobal}
         />
         <button
           type="button"
           className="icon-btn"
-          title={dict.openLog}
+          title={isIntegrated ? dict.desktop.openDesktopLog : dict.openLog}
           onClick={openLog}
         >
           <ScrollText size={16} />
@@ -162,6 +232,41 @@ export function PopupApp() {
         >
           <Settings size={16} />
         </button>
+      </div>
+
+      {/* Mode Status Strip */}
+      <div className="row" style={{ marginTop: 8, gap: 6 }}>
+        <span
+          className={`badge ${isIntegrated ? "badge-ok" : "badge-info"}`}
+          style={{
+            flex: 1,
+            justifyContent: "flex-start",
+            padding: "4px 9px",
+            fontWeight: 600,
+          }}
+        >
+          {isIntegrated ? <MonitorCheck size={12} /> : <Unplug size={12} />}
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+            {isIntegrated
+              ? dict.desktop.integratedBadge
+              : settings.desktop.mode === "auto"
+                ? dict.desktop.offlineFallbackBadge
+                : dict.desktop.standaloneBadge}
+          </span>
+        </span>
+        {isIntegrated && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ padding: "3px 8px", fontSize: 11 }}
+            disabled={syncing}
+            onClick={syncNow}
+            title={dict.desktop.syncBtn}
+          >
+            <RefreshCw size={11} />
+            {syncMsg ?? (syncing ? dict.desktop.syncing : dict.desktop.syncBtn)}
+          </button>
+        )}
       </div>
 
       {!hasHostPerm && (
@@ -226,7 +331,7 @@ export function PopupApp() {
           </svg>
         </button>
         <div style={{ fontWeight: 600, fontSize: 15, marginTop: 4 }}>
-          {!settings.protectionEnabled
+          {!globalOn
             ? dict.paused
             : restricted
               ? dict.protected
@@ -249,16 +354,30 @@ export function PopupApp() {
           <div>
             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{dict.pageBlocked}</div>
             <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: "var(--accent)" }}>
-              {formatNumber(tabStat.blocked)}
+              {isIntegrated && desktopState?.stats24h
+                ? formatNumber(desktopState.stats24h.adsBlocked + desktopState.stats24h.trackersBlocked)
+                : formatNumber(tabStat.blocked)}
             </div>
+            {isIntegrated && (
+              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                {dict.desktop.desktop24h}
+              </div>
+            )}
           </div>
           <div>
             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{dict.totalBlocked}</div>
             <div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
-              {formatNumber(stats.totalBlocked)}
+              {isIntegrated && desktopState?.stats24h
+                ? formatNumber(desktopState.stats24h.totalBlocked)
+                : formatNumber(stats.totalBlocked)}
             </div>
             <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-              {dict.dataSaved}: {formatBytes(stats.bytesSaved)}
+              {dict.dataSaved}:{" "}
+              {formatBytes(
+                isIntegrated && desktopState?.stats24h
+                  ? desktopState.stats24h.bytesSaved
+                  : stats.bytesSaved
+              )}
             </div>
           </div>
         </div>
@@ -290,21 +409,34 @@ export function PopupApp() {
           type="button"
           className="btn"
           style={{ width: "100%", justifyContent: "flex-start" }}
-          disabled={restricted || !settings.protectionEnabled}
+          disabled={restricted || !globalOn}
           onClick={launchPicker}
         >
           <Crosshair size={15} style={{ color: "var(--accent)" }} />
           {dict.pickElement}
         </button>
-        <button
-          type="button"
-          className="btn"
-          style={{ width: "100%", justifyContent: "flex-start" }}
-          onClick={openLog}
-        >
-          <ScrollText size={15} style={{ color: "var(--info)" }} />
-          {dict.openLog}
-        </button>
+        <div className="row">
+          <button
+            type="button"
+            className="btn"
+            style={{ flex: 1, justifyContent: "flex-start" }}
+            onClick={openLog}
+          >
+            <ScrollText size={15} style={{ color: "var(--info)" }} />
+            {isIntegrated ? dict.desktop.openDesktopLog : dict.openLog}
+          </button>
+          {isIntegrated && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ height: 34 }}
+              onClick={openLocalLog}
+              title={dict.openLog}
+            >
+              {dict.desktop.openLocalLog}
+            </button>
+          )}
+        </div>
         <button
           type="button"
           className="btn"

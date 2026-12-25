@@ -1,3 +1,4 @@
+use crate::bridge::{BridgeServer, ConnectedExtensionInfo, ExtensionIntegrationInfo};
 use crate::config::models::AppSettings;
 use crate::config::store::{load_settings, resolve_data_dir, save_settings};
 use crate::dns::server::DnsService;
@@ -5,11 +6,11 @@ use crate::engine::adblock_engine::{AdblockManager, STARTER_FILTERS};
 use crate::engine::browsing_security::BrowsingSecurityEngine;
 use crate::dns::filter::STARTER_DNS_FILTERS;
 use crate::proxy::ca::CertificateAuthority;
-use crate::proxy::core_runner::CoreRunner;
 use crate::proxy::handler::ProxyContext;
 use crate::proxy::mitm::ProxyServer;
 use crate::telemetry::log_bus::LogBus;
 use crate::telemetry::sqlite::StatsDb;
+use chrono::Utc;
 use dashmap::{DashMap, DashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +28,8 @@ pub struct AppState {
     pub ca: CertificateAuthority,
     pub proxy: ProxyServer,
     pub proxy_ctx: ProxyContext,
-    pub core_runner: CoreRunner,
+    pub bridge: BridgeServer,
+    pub connected_extensions: Arc<DashMap<String, ConnectedExtensionInfo>>,
     pub log_bus: LogBus,
     pub stats_db: StatsDb,
 }
@@ -118,7 +120,8 @@ impl AppState {
             discovered_apps,
         };
         let proxy = ProxyServer::new(proxy_ctx.clone(), ca.clone());
-        let core_runner = CoreRunner::new();
+        let bridge = BridgeServer::new();
+        let connected_extensions = Arc::new(DashMap::new());
 
         Ok(Self {
             data_dir,
@@ -130,10 +133,110 @@ impl AppState {
             ca,
             proxy,
             proxy_ctx,
-            core_runner,
+            bridge,
+            connected_extensions,
             log_bus,
             stats_db,
         })
+    }
+
+    /// Update the auto-detected upstream proxy in memory & rebuild HTTP client ONLY when it changes.
+    pub fn update_detected_proxy_runtime(&self, next: Option<String>) -> bool {
+        let mut changed = false;
+        let updated_cfg = if let Ok(mut guard) = self.settings.write() {
+            if guard.outbound_proxy.auto_detected_proxy != next {
+                guard.outbound_proxy.auto_detected_proxy = next;
+                changed = true;
+            }
+            Some(guard.clone())
+        } else {
+            None
+        };
+        if changed {
+            if let Some(cfg) = updated_cfg {
+                self.proxy_ctx.rebuild_upstream_proxy(&cfg);
+            }
+        }
+        changed
+    }
+
+    pub fn extension_integration_info(&self) -> ExtensionIntegrationInfo {
+        let cfg = self.snapshot_settings();
+        let (bridge_running, active_port) = self.bridge.status();
+        let bridge_port = if bridge_running {
+            active_port
+        } else {
+            cfg.network.bridge_port
+        };
+
+        let mut exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        if exe_dir.as_os_str().is_empty() {
+            exe_dir = PathBuf::from(".");
+        }
+
+        let bundled_chrome = exe_dir.join("extensions").join("chrome");
+        let bundled_firefox = exe_dir.join("extensions").join("adgod-firefox.xpi");
+
+        let mut search_roots = vec![exe_dir.clone()];
+        let mut cur = exe_dir.as_path();
+        for _ in 0..5 {
+            if let Some(parent) = cur.parent() {
+                search_roots.push(parent.to_path_buf());
+                cur = parent;
+            } else {
+                break;
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            search_roots.push(cwd);
+        }
+
+        let (chrome_path, chrome_exists) = if bundled_chrome.join("manifest.json").exists() {
+            (bundled_chrome, true)
+        } else if let Some(found) = search_roots
+            .iter()
+            .map(|r| r.join("extension").join("dist"))
+            .find(|p| p.join("manifest.json").exists())
+        {
+            (found, true)
+        } else {
+            (bundled_chrome, false)
+        };
+
+        let (firefox_path, firefox_exists) = if bundled_firefox.is_file() {
+            (bundled_firefox, true)
+        } else if let Some(found) = search_roots
+            .iter()
+            .map(|r| r.join("extension").join("adgod-firefox.xpi"))
+            .find(|p| p.is_file())
+        {
+            (found, true)
+        } else {
+            (bundled_firefox, false)
+        };
+
+        let now_ms = Utc::now().timestamp_millis();
+        self.connected_extensions
+            .retain(|_, info| now_ms - info.last_seen_ms <= 5 * 60 * 1000);
+        let mut connected_clients: Vec<ConnectedExtensionInfo> = self
+            .connected_extensions
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect();
+        connected_clients.sort_by(|a, b| b.last_seen_ms.cmp(&a.last_seen_ms));
+
+        ExtensionIntegrationInfo {
+            bridge_running,
+            bridge_port,
+            chrome_ext_path: chrome_path.to_string_lossy().to_string(),
+            chrome_ext_exists: chrome_exists,
+            firefox_xpi_path: firefox_path.to_string_lossy().to_string(),
+            firefox_xpi_exists: firefox_exists,
+            connected_clients,
+        }
     }
 
     pub fn snapshot_settings(&self) -> AppSettings {
@@ -250,7 +353,8 @@ mod tests {
             ca: ca.clone(),
             proxy: ProxyServer::new(proxy_ctx.clone(), ca),
             proxy_ctx,
-            core_runner: CoreRunner::new(),
+            bridge: BridgeServer::new(),
+            connected_extensions: Arc::new(DashMap::new()),
             log_bus,
             stats_db,
         };

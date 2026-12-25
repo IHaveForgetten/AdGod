@@ -8,7 +8,6 @@ import {
   RefreshCw,
   ChevronLeft,
   ChevronRight,
-  Waypoints,
 } from "lucide-react";
 import type { Dict } from "../i18n/zh-CN";
 import type { PageId } from "../types/ipc";
@@ -17,7 +16,6 @@ interface SidebarProps {
   dict: Dict;
   activePage: PageId;
   protectedOn: boolean;
-  proxyOn: boolean;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelect: (page: PageId) => void;
@@ -39,7 +37,6 @@ export function Sidebar({
   dict,
   activePage,
   protectedOn,
-  proxyOn,
   collapsed,
   onToggleCollapse,
   onSelect,
@@ -55,7 +52,6 @@ export function Sidebar({
       icon: ShieldCheck,
       match: PROTECTION_SUBPAGES,
     },
-    { id: "proxy", label: dict.nav.proxy, icon: Waypoints, match: ["proxy"] },
     { id: "statistics", label: dict.nav.statistics, icon: PieChart, match: STATS_SUBPAGES },
     { id: "apps", label: dict.nav.apps, icon: LayoutGrid, match: ["apps"] },
     { id: "settings", label: dict.nav.settings, icon: Settings, match: ["settings"] },
@@ -114,9 +110,6 @@ export function Sidebar({
             >
               <Icon size={19} strokeWidth={1.85} className="nav-icon" />
               {!collapsed && <span className="nav-label">{item.label}</span>}
-              {!collapsed && item.id === "proxy" && proxyOn && (
-                <span className="nav-dot" aria-label="Proxy enabled" />
-              )}
             </button>
           );
         })}

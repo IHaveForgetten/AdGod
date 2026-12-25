@@ -5,7 +5,6 @@ import type {
   AppSettings,
   BrowsingSecuritySettings,
   CertStatus,
-  ClashSyncSnapshot,
   DashboardSnapshot,
   DnsServerPreset,
   DnsSettings,
@@ -13,8 +12,6 @@ import type {
   FilterLogEvent,
   ManagedApp,
   NetworkSettings,
-  NodeLatencyResult,
-  OutboundProxyProfile,
   OutboundProxySettings,
   PageId,
   StatisticsBundle,
@@ -36,11 +33,7 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
   const [logsPaused, setLogsPaused] = useState(false);
   const [apps, setApps] = useState<ManagedApp[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [clashSnapshot, setClashSnapshot] = useState<ClashSyncSnapshot | null>(null);
   const [protectionTransition, setProtectionTransition] = useState<
-    "enabling" | "disabling" | null
-  >(null);
-  const [proxyTransition, setProxyTransition] = useState<
     "enabling" | "disabling" | null
   >(null);
   const [loading, setLoading] = useState(true);
@@ -109,16 +102,20 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
       refreshDashboard();
     }).then((u) => unlisteners.push(u));
 
-    listen<boolean>("proxy-changed", () => {
-      refreshDashboard();
-    }).then((u) => unlisteners.push(u));
-
     listen<boolean>("filters-updated", () => {
       refreshDashboard();
       pushToast("Filters updated", "ok");
     }).then((u) => unlisteners.push(u));
 
     listen<boolean>("engine-ready", () => {
+      refreshDashboard();
+    }).then((u) => unlisteners.push(u));
+
+    listen<boolean>("settings-synced", () => {
+      refreshDashboard();
+    }).then((u) => unlisteners.push(u));
+
+    listen<boolean>("extension-clients-changed", () => {
       refreshDashboard();
     }).then((u) => unlisteners.push(u));
 
@@ -146,29 +143,6 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
       }
     },
     [protectionTransition, pushToast]
-  );
-
-  const toggleProxy = useCallback(
-    async (enabled: boolean) => {
-      if (proxyTransition !== null) return;
-      setProxyTransition(enabled ? "enabling" : "disabling");
-      try {
-        const snap = await invoke<DashboardSnapshot>("toggle_proxy", { enabled });
-        setDashboard(snap);
-        if (enabled && snap.coreStatus.running) {
-          const synced = await invoke<ClashSyncSnapshot>("sync_clash_api_proxies").catch(() => null);
-          if (synced) setClashSnapshot(synced);
-        } else if (!enabled && !snap.settings.outboundProxy.clashApi.enabled) {
-          setClashSnapshot(null);
-        }
-        pushToast(enabled ? "内置代理已开启" : "内置代理已关闭", enabled ? "ok" : "info");
-      } catch (e) {
-        pushToast(String(e), "err");
-      } finally {
-        setProxyTransition(null);
-      }
-    },
-    [proxyTransition, pushToast]
   );
 
   const saveSettings = useCallback(
@@ -438,17 +412,21 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
 
   const updateOutboundProxy = useCallback(
     async (outboundProxy: OutboundProxySettings) => {
-      const snap = await invoke<DashboardSnapshot>("update_outbound_proxy", { outboundProxy });
-      setDashboard(snap);
+      try {
+        const snap = await invoke<DashboardSnapshot>("update_outbound_proxy", { outboundProxy });
+        setDashboard(snap);
+      } catch (e) {
+        pushToast(String(e), "err");
+      }
     },
-    []
+    [pushToast]
   );
 
   const detectLocalProxy = useCallback(async () => {
     try {
       const found = await invoke<string | null>("detect_local_proxy");
       await refreshDashboard();
-      if (found) pushToast(`检测到本机代理: ${found}`, "ok");
+      if (found) pushToast(`检测到本机代理: ${found}（已自动串联防冲突）`, "ok");
       else pushToast("未检测到运行中的其他本机代理", "info");
       return found;
     } catch (e) {
@@ -457,248 +435,19 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     }
   }, [pushToast, refreshDashboard]);
 
-  const testOutboundProxy = useCallback(
-    async (profile: OutboundProxyProfile) => {
+  const testUpstreamProxy = useCallback(
+    async (uri: string) => {
       try {
-        const ms = await invoke<number>("test_outbound_proxy", { profile });
-        await refreshDashboard();
+        const ms = await invoke<number>("test_upstream_proxy", { uri });
+        pushToast(`上游代理连通正常：${ms} ms`, "ok");
         return ms;
       } catch (e) {
-        await refreshDashboard();
-        pushToast(`代理测速失败: ${e}`, "err");
+        pushToast(`上游代理测试失败: ${e}`, "err");
         return null;
       }
     },
-    [pushToast, refreshDashboard]
-  );
-
-  const importProxyUri = useCallback(
-    async (uri: string, name?: string) => {
-      try {
-        const snap = await invoke<DashboardSnapshot>("import_proxy_uri", {
-          uri,
-          name: name ?? null,
-        });
-        setDashboard(snap);
-        pushToast("已导入代理节点", "ok");
-      } catch (e) {
-        pushToast(String(e), "err");
-      }
-    },
     [pushToast]
   );
-
-  const importProxySubscription = useCallback(
-    async (opts: { name?: string; url?: string; content?: string; userAgent?: string }) => {
-      try {
-        const prevCount = dashboard?.settings.outboundProxy.nodes.length ?? 0;
-        const snap = await invoke<DashboardSnapshot>("import_proxy_subscription", {
-          name: opts.name ?? null,
-          url: opts.url ?? null,
-          content: opts.content ?? null,
-          userAgent: opts.userAgent ?? null,
-        });
-        setDashboard(snap);
-        const added = Math.max(0, snap.settings.outboundProxy.nodes.length - prevCount);
-        pushToast(`订阅导入成功（新增 ${added} 个节点）`, "ok");
-        return true;
-      } catch (e) {
-        pushToast(String(e), "err");
-        return false;
-      }
-    },
-    [dashboard?.settings.outboundProxy.nodes.length, pushToast]
-  );
-
-  const refreshProxySubscription = useCallback(
-    async (id: string) => {
-      try {
-        const snap = await invoke<DashboardSnapshot>("refresh_proxy_subscription", { id });
-        setDashboard(snap);
-        pushToast("订阅已刷新", "ok");
-      } catch (e) {
-        await refreshDashboard();
-        pushToast(String(e), "err");
-      }
-    },
-    [pushToast, refreshDashboard]
-  );
-
-  const deleteProxySubscription = useCallback(
-    async (id: string) => {
-      try {
-        const snap = await invoke<DashboardSnapshot>("delete_proxy_subscription", { id });
-        setDashboard(snap);
-        pushToast("订阅已删除", "ok");
-      } catch (e) {
-        pushToast(String(e), "err");
-      }
-    },
-    [pushToast]
-  );
-
-  const deleteProxyNode = useCallback(
-    async (nodeId: string) => {
-      try {
-        const snap = await invoke<DashboardSnapshot>("delete_proxy_node", { nodeId });
-        setDashboard(snap);
-        pushToast("节点已删除", "ok");
-      } catch (e) {
-        pushToast(String(e), "err");
-      }
-    },
-    [pushToast]
-  );
-
-  const syncClashApiProxies = useCallback(
-    async (silent = false) => {
-      try {
-        const snap = await invoke<ClashSyncSnapshot>("sync_clash_api_proxies");
-        setClashSnapshot(snap);
-        await refreshDashboard();
-        if (!silent) {
-          pushToast(`已同步 Clash API（${snap.groups.length} 组 / ${snap.nodes.length} 节点）`, "ok");
-        }
-        return snap;
-      } catch (e) {
-        setClashSnapshot(null);
-        if (!silent) {
-          pushToast(String(e), "err");
-        }
-        return null;
-      }
-    },
-    [pushToast, refreshDashboard]
-  );
-
-  const selectProxyNode = useCallback(
-    async (opts: { groupName?: string; nodeId?: string; nodeName?: string }) => {
-      try {
-        const snap = await invoke<DashboardSnapshot>("select_proxy_node", {
-          groupName: opts.groupName ?? null,
-          nodeId: opts.nodeId ?? null,
-          nodeName: opts.nodeName ?? null,
-        });
-        setDashboard(snap);
-        if (snap.coreStatus.running || snap.settings.outboundProxy.clashApi.enabled) {
-          const synced = await invoke<ClashSyncSnapshot>("sync_clash_api_proxies").catch(() => null);
-          if (synced) setClashSnapshot(synced);
-        }
-        pushToast(`已切换节点: ${opts.nodeName ?? ""}`, "ok");
-      } catch (e) {
-        pushToast(String(e), "err");
-      }
-    },
-    [pushToast]
-  );
-
-  const testProxyNodeLatency = useCallback(
-    async (opts: { nodeId?: string; nodeName?: string; useClashApi: boolean }) => {
-      try {
-        const ms = await invoke<number>("test_proxy_node_latency", {
-          nodeId: opts.nodeId ?? null,
-          nodeName: opts.nodeName ?? null,
-          useClashApi: opts.useClashApi,
-        });
-        if (opts.useClashApi) {
-          setClashSnapshot((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  nodes: prev.nodes.map((n) =>
-                    n.name === opts.nodeName ? { ...n, delayMs: ms } : n
-                  ),
-                }
-              : prev
-          );
-        } else {
-          await refreshDashboard();
-        }
-        return ms;
-      } catch (e) {
-        if (!opts.useClashApi) {
-          await refreshDashboard();
-        }
-        pushToast(`测速失败: ${e}`, "err");
-        return null;
-      }
-    },
-    [pushToast, refreshDashboard]
-  );
-
-  const batchTestProxyLatencies = useCallback(
-    async (groupName: string | undefined, useClashApi: boolean) => {
-      try {
-        const results = await invoke<NodeLatencyResult[]>("batch_test_proxy_latencies", {
-          groupName: groupName ?? null,
-          useClashApi,
-        });
-        if (useClashApi) {
-          const byName = new Map(results.map((r) => [r.key, r.latencyMs]));
-          setClashSnapshot((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  nodes: prev.nodes.map((n) =>
-                    byName.has(n.name) ? { ...n, delayMs: byName.get(n.name) ?? null } : n
-                  ),
-                }
-              : prev
-          );
-        } else {
-          await refreshDashboard();
-        }
-        const okCount = results.filter((r) => r.latencyMs !== null).length;
-        pushToast(`测速完成：${okCount}/${results.length} 可用`, "ok");
-        return results;
-      } catch (e) {
-        pushToast(String(e), "err");
-        return [];
-      }
-    },
-    [pushToast, refreshDashboard]
-  );
-
-  const setClashApiMode = useCallback(
-    async (mode: "rule" | "global" | "direct") => {
-      try {
-        const snap = await invoke<DashboardSnapshot>("set_clash_api_mode", { mode });
-        setDashboard(snap);
-        setClashSnapshot((prev) => (prev ? { ...prev, mode } : prev));
-        pushToast(`已切换模式: ${mode}`, "ok");
-      } catch (e) {
-        pushToast(String(e), "err");
-      }
-    },
-    [pushToast]
-  );
-
-  const startManagedCore = useCallback(async () => {
-    try {
-      const snap = await invoke<DashboardSnapshot>("start_managed_core");
-      setDashboard(snap);
-      if (snap.coreStatus.running) {
-        pushToast(`内置内核已启动 (:${snap.coreStatus.mixedPort})`, "ok");
-        const synced = await invoke<ClashSyncSnapshot>("sync_clash_api_proxies").catch(() => null);
-        if (synced) setClashSnapshot(synced);
-      } else {
-        pushToast(snap.coreStatus.lastError ?? "内核未能正常启动", "err");
-      }
-    } catch (e) {
-      pushToast(String(e), "err");
-    }
-  }, [pushToast]);
-
-  const stopManagedCore = useCallback(async () => {
-    try {
-      const snap = await invoke<DashboardSnapshot>("stop_managed_core");
-      setDashboard(snap);
-      setClashSnapshot(null);
-      pushToast("内置内核已停止", "info");
-    } catch (e) {
-      pushToast(String(e), "err");
-    }
-  }, [pushToast]);
 
   const updateAppFiltering = useCallback(
     async (exeName: string, exePath: string, filterTraffic: boolean, filterHttps: boolean) => {
@@ -777,6 +526,17 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     pushToast("统计数据已清空", "ok");
   }, [pushToast, refreshDashboard]);
 
+  const openLocalPath = useCallback(
+    async (path: string, selectFile = false) => {
+      try {
+        await invoke("open_local_path", { path, selectFile });
+      } catch (e) {
+        pushToast(String(e), "err");
+      }
+    },
+    [pushToast]
+  );
+
   const exportDiagnostics = useCallback(
     async (targetPath: string) => {
       try {
@@ -793,7 +553,6 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     dashboard,
     loading,
     protectionTransition,
-    proxyTransition,
     logs,
     logsPaused,
     setLogsPaused,
@@ -804,7 +563,6 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     refreshApps,
     refreshLogs,
     toggleProtection,
-    toggleProxy,
     saveSettings,
     toggleSubscription,
     addSubscription,
@@ -836,20 +594,7 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     emergencyResetProxy,
     updateOutboundProxy,
     detectLocalProxy,
-    testOutboundProxy,
-    importProxyUri,
-    clashSnapshot,
-    importProxySubscription,
-    refreshProxySubscription,
-    deleteProxySubscription,
-    deleteProxyNode,
-    syncClashApiProxies,
-    selectProxyNode,
-    testProxyNodeLatency,
-    batchTestProxyLatencies,
-    setClashApiMode,
-    startManagedCore,
-    stopManagedCore,
+    testUpstreamProxy,
     updateAppFiltering,
     removeManagedApp,
     toggleExtension,
@@ -859,6 +604,7 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     clearLogs,
     getStatistics,
     clearStatistics,
+    openLocalPath,
     exportDiagnostics,
   };
 }
