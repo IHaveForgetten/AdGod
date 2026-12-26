@@ -24,6 +24,17 @@ function run(cmd, env = process.env) {
   execSync(cmd, { cwd: rootDir, stdio: "inherit", env });
 }
 
+// Manual recursive copy: Node's fs.cpSync crashes (0xC0000409) on Windows when the project path contains non-ASCII characters
+function copyDir(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const from = path.join(src, entry.name);
+    const to = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyDir(from, to);
+    else fs.copyFileSync(from, to);
+  }
+}
+
 // 1. Ensure icons & rulesets exist
 if (!fs.existsSync(path.join(iconsDir, "icon-128.png"))) {
   run(`python "${path.join(__dirname, "generate_icons.py")}"`);
@@ -94,8 +105,8 @@ for (const browser of targets) {
 
   // Copy browser-specific manifest.json, icons, and rulesets
   fs.copyFileSync(manifestSrc, path.join(distDir, "manifest.json"));
-  fs.cpSync(iconsDir, path.join(distDir, "icons"), { recursive: true });
-  fs.cpSync(rulesDir, path.join(distDir, "rules"), { recursive: true });
+  copyDir(iconsDir, path.join(distDir, "icons"));
+  copyDir(rulesDir, path.join(distDir, "rules"));
 
   if (browser === "firefox") {
     run(`python "${path.join(__dirname, "pack_xpi.py")}"`);
