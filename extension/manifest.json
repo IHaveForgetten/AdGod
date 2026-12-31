@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "120",
   "name": "AdGod AdBlocker",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AdGuard-inspired Manifest V3 ad blocker, privacy shield, cosmetic element picker, and userscript manager.",
   "icons": {
     "16": "icons/icon-16.png",

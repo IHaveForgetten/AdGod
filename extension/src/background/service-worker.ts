@@ -20,10 +20,13 @@ import {
 } from "../shared/storage";
 import type { DesktopBridgeState, ExtensionSettings, RuntimeMessage } from "../shared/types";
 import {
+  clearDesktopStats,
+  fetchDesktopStats,
   openDesktopPage,
   probeDesktopStatus,
   pushDesktopRule,
   setDesktopAllowlist,
+  setDesktopModules,
   setDesktopProtection,
   syncWithDesktopApi,
   type BridgeStatusApiResponse,
@@ -37,6 +40,45 @@ import {
 import { isUserScriptsAvailable, syncUserScripts } from "./userScriptsManager";
 
 const SUB_TEXT_KEY = "rg_sub_texts";
+
+let telemetryQueue: Promise<void> = Promise.resolve();
+let dnrDebugObserved = false;
+let lastQueriedDomain = "";
+const recentTelemetryKeys = new Map<string, number>();
+
+function resolveEffectiveState(
+  settings: ExtensionSettings,
+  desktopState: DesktopBridgeState
+): {
+  isIntegrated: boolean;
+  effectiveProtectionOn: boolean;
+  extensionNetworkDnrEnabled: boolean;
+} {
+  const isIntegrated = settings.desktop.mode === "auto" && desktopState.connected;
+  return {
+    isIntegrated,
+    effectiveProtectionOn: isIntegrated
+      ? desktopState.protectionEnabled
+      : settings.protectionEnabled,
+    // When integrated with Desktop, Desktop owns network blocking even while paused!
+    extensionNetworkDnrEnabled: isIntegrated ? false : settings.protectionEnabled,
+  };
+}
+
+const AD_TELEMETRY_KEYWORD_RE =
+  /(?:^|[./_-])(ads?|adserv\w*|advert\w*|analytics|beacon|banner|click|doubleclick|gtag|metric\w*|pixel|pop(?:up|under)?|sponsor\w*|stats?|telemetry|track(?:er|ing)?|vignette)(?:$|[./_-])/i;
+
+function enqueueTelemetry(task: () => Promise<void>): Promise<void> {
+  const next = telemetryQueue.then(task, task);
+  telemetryQueue = next.catch(() => {});
+  return next;
+}
+
+function isSameSiteApprox(hostA: string, hostB: string): boolean {
+  const a = hostA.toLowerCase();
+  const b = hostB.toLowerCase();
+  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+}
 
 const HAS_ACTION_COUNT_BADGE =
   typeof chrome.declarativeNetRequest.setExtensionActionOptions === "function";
@@ -103,7 +145,8 @@ function statusResponseToState(
   lastSyncMs: number | null,
   autoMode: boolean
 ): DesktopBridgeState {
-  const managingNetwork = autoMode && resp.online && resp.protectionEnabled;
+  // While integrated and Desktop is online, Desktop owns network filtering (even when paused)
+  const managingNetwork = autoMode && resp.online;
   return {
     connected: resp.online,
     managingNetwork,
@@ -113,6 +156,9 @@ function statusResponseToState(
     bridgePort: resp.bridgePort,
     protectionEnabled: resp.protectionEnabled,
     chainedUpstream: resp.chainedUpstream ?? null,
+    adBlockerEnabled: resp.adBlockerEnabled,
+    stealthEnabled: resp.stealthEnabled,
+    browsingSecurityEnabled: resp.browsingSecurityEnabled,
     totalAdRules: resp.totalAdRules,
     totalDnsRules: resp.totalDnsRules,
     userRulesCount: resp.userRulesCount,
@@ -227,16 +273,19 @@ async function refreshDesktopAndReconcile(
       lastSyncMs: prev.lastSyncMs,
     };
     await saveDesktopState(off);
-    if (prev.managingNetwork) {
-      await fullSync(settings, false);
+    if (prev.connected || prev.managingNetwork) {
+      await fullSync(settings, off);
     }
     return off;
   }
 
-  if (!opts?.force && Date.now() - prev.lastCheckedMs < 8000) {
+  if (!opts?.force && Date.now() - prev.lastCheckedMs < 2000) {
     return prev;
   }
 
+  if (opts?.domain) {
+    lastQueriedDomain = opts.domain.trim().toLowerCase();
+  }
   const resp = await probeDesktopStatus(
     settings.desktop.bridgePort,
     settings.desktop.mode,
@@ -249,8 +298,8 @@ async function refreshDesktopAndReconcile(
       lastSyncMs: prev.lastSyncMs,
     };
     await saveDesktopState(off);
-    if (prev.managingNetwork) {
-      await fullSync(settings, false);
+    if (prev.connected || prev.managingNetwork) {
+      await fullSync(settings, off);
     }
     return off;
   }
@@ -267,10 +316,13 @@ async function refreshDesktopAndReconcile(
   }
 
   if (
+    prev.connected !== next.connected ||
     prev.managingNetwork !== next.managingNetwork ||
-    prev.protectionEnabled !== next.protectionEnabled
+    prev.protectionEnabled !== next.protectionEnabled ||
+    prev.stealthEnabled !== next.stealthEnabled ||
+    prev.browsingSecurityEnabled !== next.browsingSecurityEnabled
   ) {
-    await fullSync(settings, next.managingNetwork);
+    await fullSync(settings, next);
   }
   return next;
 }
@@ -362,8 +414,8 @@ async function refreshAllSubscriptions(): Promise<ExtensionSettings> {
   await saveStoredSubTexts(subTexts);
   await saveSettings(settings);
   const desktopState = await getDesktopState(settings.desktop.bridgePort);
-  const networkEnabled = desktopState.managingNetwork ? false : settings.protectionEnabled;
-  await syncDynamicRules(settings, subTexts, networkEnabled);
+  const effective = resolveEffectiveState(settings, desktopState);
+  await syncDynamicRules(settings, subTexts, effective.extensionNetworkDnrEnabled);
   return settings;
 }
 
@@ -376,115 +428,132 @@ async function recordBlockedEvent(params: {
   rulesetId: string;
   dedupeWithRecent?: boolean;
 }): Promise<void> {
-  const { tabId, url, initiator, resourceType, ruleId, rulesetId, dedupeWithRecent } = params;
-
-  if (dedupeWithRecent) {
-    const recent = await getLogs();
+  return enqueueTelemetry(async () => {
+    const { tabId, url, initiator, resourceType, ruleId, rulesetId, dedupeWithRecent } = params;
     const now = Date.now();
-    const dup = recent.find(
-      (entry) =>
-        entry.tabId === tabId &&
-        entry.url === url &&
-        now - entry.timestampMs < 1500
-    );
-    if (dup) return;
-  }
 
-  let domain = "";
-  try {
-    domain = new URL(url).hostname;
-  } catch {
-    domain = url;
-  }
-  const { company, category } = lookupCompany(domain);
-  const isThreat = rulesetId === "ruleset_security";
-  const isStealth = rulesetId === "ruleset_stealth";
-  const isTracker =
-    rulesetId === "ruleset_privacy" ||
-    category === "Analytics" ||
-    category === "Telemetry";
-  const saved = isStealth ? 0 : resourceType === "image" ? 48000 : 28000;
-
-  await pushLog({
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    timestampMs: Date.now(),
-    tabId,
-    url,
-    domain,
-    initiator,
-    resourceType,
-    action: isThreat ? "threat" : isStealth ? "redirected" : "blocked",
-    ruleId,
-    rulesetId,
-    company,
-    category,
-    bytesSaved: saved,
-  });
-
-  if (!isStealth) {
-    const [nextTabCount, settings, stats] = await Promise.all([
-      incrementTabStat(tabId, saved),
-      getSettings(),
-      getStats(),
-    ]);
-    await syncTabBadge(tabId, nextTabCount, settings.general.showBadge);
-
-    stats.totalBlocked++;
-    stats.bytesSaved += saved;
-    if (isThreat) stats.threatsBlocked++;
-    else if (isTracker) stats.trackersBlocked++;
-    else stats.adsBlocked++;
-
-    const hour = Math.floor(Date.now() / 3600000);
-    let bucket = stats.hourly.find((h) => h.hour === hour);
-    if (!bucket) {
-      bucket = { hour, ads: 0, trackers: 0, threats: 0, bytesSaved: 0 };
-      stats.hourly.push(bucket);
-      if (stats.hourly.length > 72) stats.hourly.shift();
+    if (recentTelemetryKeys.size > 400) {
+      for (const [k, ts] of recentTelemetryKeys) {
+        if (now - ts > 5000) recentTelemetryKeys.delete(k);
+      }
     }
-    if (isThreat) bucket.threats++;
-    else if (isTracker) bucket.trackers++;
-    else bucket.ads++;
-    bucket.bytesSaved += saved;
+    const dedupeKey = `${tabId}:${url}`;
+    const prevTs = recentTelemetryKeys.get(dedupeKey);
+    if (dedupeWithRecent && prevTs !== undefined && now - prevTs < 2000) {
+      return;
+    }
+    recentTelemetryKeys.set(dedupeKey, now);
 
-    const cEntry = stats.companies[company] ?? {
+    if (dedupeWithRecent) {
+      const recent = await getLogs();
+      const dup = recent.find(
+        (entry) =>
+          entry.tabId === tabId &&
+          entry.url === url &&
+          now - entry.timestampMs < 1500
+      );
+      if (dup) return;
+    }
+
+    let domain = "";
+    try {
+      domain = new URL(url).hostname;
+    } catch {
+      domain = url;
+    }
+    const { company, category } = lookupCompany(domain);
+    const isThreat = rulesetId === "ruleset_security";
+    const isStealth = rulesetId === "ruleset_stealth";
+    const isTracker =
+      rulesetId === "ruleset_privacy" ||
+      category === "Analytics" ||
+      category === "Telemetry";
+    const saved = isStealth ? 0 : resourceType === "image" ? 48000 : 28000;
+
+    await pushLog({
+      id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+      timestampMs: now,
+      tabId,
+      url,
+      domain,
+      initiator,
+      resourceType,
+      action: isThreat ? "threat" : isStealth ? "redirected" : "blocked",
+      ruleId,
+      rulesetId,
       company,
       category,
-      blocked: 0,
-      bytesSaved: 0,
-    };
-    cEntry.blocked++;
-    cEntry.bytesSaved += saved;
-    stats.companies[company] = cEntry;
+      bytesSaved: saved,
+    });
 
-    const dEntry = stats.domains[domain] ?? { domain, blocked: 0, bytesSaved: 0 };
-    dEntry.blocked++;
-    dEntry.bytesSaved += saved;
-    stats.domains[domain] = dEntry;
+    if (!isStealth) {
+      const [settings, stats] = await Promise.all([getSettings(), getStats()]);
+      if (tabId >= 0) {
+        const nextTabCount = await incrementTabStat(tabId, saved);
+        await syncTabBadge(tabId, nextTabCount, settings.general.showBadge);
+      }
 
-    await saveStats(stats);
-  }
+      stats.totalBlocked++;
+      stats.bytesSaved += saved;
+      if (isThreat) stats.threatsBlocked++;
+      else if (isTracker) stats.trackersBlocked++;
+      else stats.adsBlocked++;
+
+      const hour = Math.floor(now / 3600000);
+      let bucket = stats.hourly.find((h) => h.hour === hour);
+      if (!bucket) {
+        bucket = { hour, ads: 0, trackers: 0, threats: 0, bytesSaved: 0 };
+        stats.hourly.push(bucket);
+        if (stats.hourly.length > 72) stats.hourly.shift();
+      }
+      if (isThreat) bucket.threats++;
+      else if (isTracker) bucket.trackers++;
+      else bucket.ads++;
+      bucket.bytesSaved += saved;
+
+      const cEntry = stats.companies[company] ?? {
+        company,
+        category,
+        blocked: 0,
+        bytesSaved: 0,
+      };
+      cEntry.blocked++;
+      cEntry.bytesSaved += saved;
+      stats.companies[company] = cEntry;
+
+      if (domain) {
+        const dEntry = stats.domains[domain] ?? { domain, blocked: 0, bytesSaved: 0 };
+        dEntry.blocked++;
+        dEntry.bytesSaved += saved;
+        stats.domains[domain] = dEntry;
+      }
+
+      await saveStats(stats);
+    }
+  });
 }
 
 async function fullSync(
   settings: ExtensionSettings,
-  desktopManagingNetwork?: boolean
+  desktopStateOverride?: DesktopBridgeState
 ): Promise<void> {
-  const effectiveDesktopManaged =
-    desktopManagingNetwork ??
-    (settings.desktop.mode === "auto" && (await getDesktopState(settings.desktop.bridgePort)).managingNetwork);
-  const networkEnabled = effectiveDesktopManaged ? false : settings.protectionEnabled;
+  const desktopState =
+    desktopStateOverride ?? (await getDesktopState(settings.desktop.bridgePort));
+  const effective = resolveEffectiveState(settings, desktopState);
   const subTexts = await getStoredSubTexts();
-  await syncRulesets(settings, networkEnabled);
-  await syncDynamicRules(settings, subTexts, networkEnabled);
-  if (effectiveDesktopManaged) {
+  await syncRulesets(settings, effective.extensionNetworkDnrEnabled);
+  await syncDynamicRules(settings, subTexts, effective.extensionNetworkDnrEnabled);
+
+  const tabs = await chrome.tabs.query({});
+  if (effective.isIntegrated) {
     if (HAS_ACTION_COUNT_BADGE) {
       await chrome.declarativeNetRequest.setExtensionActionOptions({
         displayActionCountAsBadgeText: false,
       });
     }
     try {
-      await chrome.action.setBadgeText({ text: settings.general.showBadge ? "PC" : "" });
+      const badge = effective.effectiveProtectionOn && settings.general.showBadge ? "PC" : "";
+      await chrome.action.setBadgeText({ text: badge });
       await chrome.action.setBadgeBackgroundColor({ color: "#4e9f60" });
     } catch {
       // ignore
@@ -499,7 +568,6 @@ async function fullSync(
       // ignore
     }
   } else {
-    const tabs = await chrome.tabs.query({});
     const tabStats = await getTabStats();
     for (const t of tabs) {
       if (t.id !== undefined) {
@@ -509,7 +577,20 @@ async function fullSync(
     }
   }
   await updateTabIcon();
+  for (const t of tabs) {
+    if (t.id !== undefined) {
+      await updateTabIcon(t.id, t.url);
+    }
+  }
   await notifyTabRefreshCosmetic();
+}
+
+function scheduleHeartbeatAlarm(): void {
+  try {
+    void chrome.alarms.create("rg-desktop-heartbeat", { periodInMinutes: 0.5 });
+  } catch {
+    void chrome.alarms.create("rg-desktop-heartbeat", { periodInMinutes: 1 });
+  }
 }
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
@@ -520,9 +601,9 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   const settings = reason === chrome.runtime.OnInstalledReason.INSTALL ? defaultSettings() : current;
   await createContextMenus();
   const desktopState = await refreshDesktopAndReconcile(settings, { force: true });
-  await fullSync(settings, desktopState.managingNetwork);
+  await fullSync(settings, desktopState);
   await syncUserScripts(settings.userScripts);
-  await chrome.alarms.create("rg-desktop-heartbeat", { periodInMinutes: 1 });
+  scheduleHeartbeatAlarm();
   await chrome.alarms.create("rg-periodic-update", { periodInMinutes: 720 });
   await chrome.alarms.create("rg-cleanup-bypasses", { periodInMinutes: 5 });
 });
@@ -531,9 +612,9 @@ chrome.runtime.onStartup.addListener(async () => {
   const settings = await getSettings();
   await createContextMenus();
   const desktopState = await refreshDesktopAndReconcile(settings, { force: true });
-  await fullSync(settings, desktopState.managingNetwork);
+  await fullSync(settings, desktopState);
   await syncUserScripts(settings.userScripts);
-  await chrome.alarms.create("rg-desktop-heartbeat", { periodInMinutes: 1 });
+  scheduleHeartbeatAlarm();
 });
 
 chrome.permissions?.onAdded?.addListener(async (perms) => {
@@ -583,10 +664,26 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.status === "loading" && changeInfo.url) {
-    await resetTabStat(tabId);
+  if (changeInfo.status === "loading") {
     const settings = await getSettings();
-    await syncTabBadge(tabId, 0, settings.general.showBadge);
+    let domain: string | undefined;
+    const rawUrl = changeInfo.url ?? tab.url;
+    if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+      try {
+        domain = new URL(rawUrl).hostname.toLowerCase();
+      } catch {
+        domain = undefined;
+      }
+    }
+    if (changeInfo.url) {
+      await resetTabStat(tabId);
+      const desktopState = await refreshDesktopAndReconcile(settings, { domain, force: false });
+      if (!resolveEffectiveState(settings, desktopState).isIntegrated) {
+        await syncTabBadge(tabId, 0, settings.general.showBadge);
+      }
+    } else {
+      await refreshDesktopAndReconcile(settings, { domain, force: false });
+    }
   }
   if (changeInfo.status === "loading" || changeInfo.url) {
     await updateTabIcon(tabId, changeInfo.url ?? tab.url);
@@ -657,7 +754,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (settings.desktop.mode === "auto" && desktopState.connected) {
       await setDesktopAllowlist(settings.desktop.bridgePort, settings.desktop.mode, host, !exists);
     }
-    await fullSync(settings, desktopState.managingNetwork);
+    await fullSync(settings, desktopState);
     await updateTabIcon(tabId, tab.url);
     await notifyTabToast(
       tabId,
@@ -671,6 +768,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 if (chrome.declarativeNetRequest.onRuleMatchedDebug) {
   chrome.declarativeNetRequest.onRuleMatchedDebug.addListener(async (info) => {
     try {
+      dnrDebugObserved = true;
       await recordBlockedEvent({
         tabId: info.request.tabId,
         url: info.request.url,
@@ -690,24 +788,48 @@ if (chrome.webRequest?.onErrorOccurred) {
   chrome.webRequest.onErrorOccurred.addListener(
     async (details) => {
       if (details.error !== "NS_ERROR_ABORT") return;
+      if (dnrDebugObserved) return;
+      if (details.tabId < 0 || details.type === "main_frame") return;
       try {
         const settings = await getSettings();
         if (!settings.protectionEnabled) return;
+        const desktopState = await getDesktopState(settings.desktop.bridgePort);
+        if (desktopState.managingNetwork) return;
+
         const firefoxDetails = details as chrome.webRequest.OnErrorOccurredDetails & {
           originUrl?: string;
         };
         const initiatorUrl = firefoxDetails.originUrl ?? details.initiator ?? "";
-        if (initiatorUrl && /^https?:\/\//i.test(initiatorUrl)) {
-          const host = new URL(initiatorUrl).hostname;
-          if (isDomainAllowlisted(host, settings)) return;
+        let reqHost = "";
+        let initHost = "";
+        try {
+          reqHost = new URL(details.url).hostname.toLowerCase();
+        } catch {
+          return;
         }
+        if (initiatorUrl && /^https?:\/\//i.test(initiatorUrl)) {
+          try {
+            initHost = new URL(initiatorUrl).hostname.toLowerCase();
+          } catch {
+            initHost = "";
+          }
+          if (initHost && isDomainAllowlisted(initHost, settings)) return;
+        }
+
+        // Ignore same-origin AbortController cancels & unrelated non-ad fetches
+        if (initHost && isSameSiteApprox(reqHost, initHost)) return;
+        const { category } = lookupCompany(reqHost);
+        const looksLikeAdOrTracker =
+          category !== "General" || AD_TELEMETRY_KEYWORD_RE.test(details.url);
+        if (!looksLikeAdOrTracker) return;
+
         await recordBlockedEvent({
           tabId: details.tabId,
           url: details.url,
           initiator: initiatorUrl,
           resourceType: details.type,
           ruleId: 0,
-          rulesetId: "dnr-firefox",
+          rulesetId: category === "Analytics" || category === "Telemetry" ? "ruleset_privacy" : "dnr-firefox",
           dedupeWithRecent: true,
         });
       } catch {
@@ -769,7 +891,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
               await saveDesktopState(desktopState);
             }
           }
-          await fullSync(settings, desktopState.managingNetwork);
+          await fullSync(settings, desktopState);
           sendResponse({ ok: true, settings, desktopState });
           break;
         }
@@ -799,7 +921,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
               await saveDesktopState(desktopState);
             }
           }
-          await fullSync(settings, desktopState.managingNetwork);
+          await fullSync(settings, desktopState);
           sendResponse({ ok: true, settings, desktopState });
           break;
         }
@@ -809,8 +931,57 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             force: true,
             autoSyncOnConnect: false,
           });
-          await fullSync(message.settings, desktopState.managingNetwork);
+          await fullSync(message.settings, desktopState);
           sendResponse({ ok: true, settings: message.settings, desktopState });
+          break;
+        }
+        case "GET_COSMETIC_STATE": {
+          const settings = await getSettings();
+          const host = (message.hostname || "").trim().toLowerCase();
+          const desktopState = await refreshDesktopAndReconcile(settings, {
+            domain: host || undefined,
+            force: false,
+          });
+          const effective = resolveEffectiveState(settings, desktopState);
+          const allowlistedLocal = host ? isDomainAllowlisted(host, settings) : false;
+          const allowlistedDesktop =
+            effective.isIntegrated &&
+            desktopState.siteAllowlisted &&
+            lastQueriedDomain === host;
+          const enabled =
+            effective.effectiveProtectionOn && !allowlistedLocal && !allowlistedDesktop;
+          sendResponse({ ok: true, enabled, settings, desktopState });
+          break;
+        }
+        case "TOGGLE_MODULE": {
+          const settings = await getSettings();
+          let desktopState = await getDesktopState(settings.desktop.bridgePort);
+          const effective = resolveEffectiveState(settings, desktopState);
+          if (effective.isIntegrated) {
+            const resp = await setDesktopModules(
+              settings.desktop.bridgePort,
+              settings.desktop.mode,
+              message.module === "stealth"
+                ? { stealth: message.enabled }
+                : { browsingSecurity: message.enabled }
+            );
+            if (resp) {
+              desktopState = statusResponseToState(resp, desktopState.lastSyncMs, true);
+              await saveDesktopState(desktopState);
+            } else {
+              desktopState = {
+                ...emptyDesktopState(settings.desktop.bridgePort),
+                lastCheckedMs: Date.now(),
+                lastSyncMs: desktopState.lastSyncMs,
+              };
+              await saveDesktopState(desktopState);
+            }
+          } else {
+            settings.rulesets[message.module] = message.enabled;
+            await saveSettings(settings);
+          }
+          await fullSync(settings, desktopState);
+          sendResponse({ ok: true, settings, desktopState });
           break;
         }
         case "ADD_QUICK_RULE": {
@@ -944,8 +1115,33 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
           break;
         }
         case "CLEAR_STATS": {
-          await saveStats(emptyStats());
+          await enqueueTelemetry(async () => {
+            await saveStats(emptyStats());
+          });
           sendResponse({ ok: true });
+          break;
+        }
+        case "GET_DESKTOP_STATS": {
+          const settings = await getSettings();
+          const bundle = await fetchDesktopStats(
+            settings.desktop.bridgePort,
+            settings.desktop.mode,
+            message.range ?? "24h"
+          );
+          if (bundle) {
+            sendResponse({ ok: true, bundle });
+          } else {
+            sendResponse({ ok: false, error: "Desktop client unreachable" });
+          }
+          break;
+        }
+        case "CLEAR_DESKTOP_STATS": {
+          const settings = await getSettings();
+          const cleared = await clearDesktopStats(
+            settings.desktop.bridgePort,
+            settings.desktop.mode
+          );
+          sendResponse({ ok: cleared });
           break;
         }
         case "BYPASS_THREAT": {

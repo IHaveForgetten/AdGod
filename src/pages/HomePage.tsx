@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   BarChart3,
   Loader2,
+  Cpu,
 } from "lucide-react";
 import type { Dict } from "../i18n/zh-CN";
 import type { DashboardSnapshot, PageId } from "../types/ipc";
@@ -19,6 +20,7 @@ interface HomePageProps {
   protectionTransition: "enabling" | "disabling" | null;
   onToggleProtection: (next: boolean) => void;
   onInstallCa: () => void;
+  onRelaunchAdmin: () => void;
   onNavigate: (page: PageId) => void;
 }
 
@@ -28,6 +30,7 @@ export function HomePage({
   protectionTransition,
   onToggleProtection,
   onInstallCa,
+  onRelaunchAdmin,
   onNavigate,
 }: HomePageProps) {
   const { settings, certStatus, stats24h, chainedUpstream } = snapshot;
@@ -62,6 +65,17 @@ export function HomePage({
   ];
 
   const totalBlocked = ov.adsBlocked + ov.trackersBlocked + ov.threatsBlocked + ov.dnsBlocked;
+  const expectedSystemProxy = `${settings.network.proxyHost}:${settings.network.proxyPort}`;
+  const windivertMissingRuntime =
+    protectedOn &&
+    settings.network.captureMode === "winDivert" &&
+    !snapshot.windivertStatus?.running;
+  const systemProxyHijacked =
+    protectedOn &&
+    settings.network.captureMode === "systemProxy" &&
+    settings.network.manageSystemProxy &&
+    (snapshot.activeSystemProxy ?? "").trim().toLowerCase() !==
+      expectedSystemProxy.toLowerCase();
 
   return (
     <div className={`ag-home${protectedOn ? " protected" : ""}`}>
@@ -133,6 +147,43 @@ export function HomePage({
             <span>{dict.home.engineLoading}</span>
           </span>
         )}
+        {snapshot.windivertStatus?.running && (
+          <button
+            type="button"
+            className="dock-pill ok"
+            onClick={() => onNavigate("settings")}
+          >
+            <Cpu size={13} />
+            <span>
+              {dict.home.windivertActiveLabel}
+              {snapshot.windivertStatus.proxyPortIntercepted != null
+                ? ` · 127.0.0.1:${snapshot.windivertStatus.proxyPortIntercepted}`
+                : ""}
+            </span>
+          </button>
+        )}
+        {windivertMissingRuntime && (
+          <button
+            type="button"
+            className="dock-pill warn"
+            onClick={() =>
+              !snapshot.isElevated ? onRelaunchAdmin() : onNavigate("settings")
+            }
+          >
+            <AlertTriangle size={13} />
+            <span>{dict.home.windivertNotRunning}</span>
+          </button>
+        )}
+        {systemProxyHijacked && (
+          <button
+            type="button"
+            className="dock-pill warn"
+            onClick={() => onToggleProtection(true)}
+          >
+            <AlertTriangle size={13} />
+            <span>{dict.home.systemProxyHijacked}</span>
+          </button>
+        )}
         {chainedUpstream && (
           <button
             type="button"
@@ -153,7 +204,7 @@ export function HomePage({
         >
           <BarChart3 size={13} style={{ color: "var(--accent)" }} />
           <span>
-            {formatNumber(totalBlocked)} {dict.home.kpiAds} · {formatBytes(ov.bytesSaved)}
+            {formatNumber(totalBlocked)} {dict.home.kpiBlocked} · {formatBytes(ov.bytesSaved)}
           </span>
         </button>
 

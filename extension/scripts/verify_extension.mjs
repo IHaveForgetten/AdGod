@@ -65,7 +65,7 @@ function verifyTarget(browser) {
       /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
       "[firefox] gecko.id must be valid add-on ID"
     );
-    assert.equal(gecko.strict_min_version, "140.0", "[firefox] Expected strict_min_version 140.0");
+    assert.equal(gecko.strict_min_version, "142.0", "[firefox] Expected strict_min_version 142.0");
     assert.ok(
       gecko.data_collection_permissions?.required?.includes("none"),
       "[firefox] Must declare data_collection_permissions.required: ['none']"

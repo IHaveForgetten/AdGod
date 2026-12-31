@@ -1,19 +1,21 @@
 use crate::engine::company_db::lookup_company_owned;
 use crate::proxy::ca::CertificateAuthority;
-use crate::proxy::handler::{handle_http_request, BoxBody, ProxyContext};
+use crate::proxy::handler::{
+    empty_body, full_body, handle_http_request, handle_http_request_transparent, BoxBody,
+    ProxyContext,
+};
 use crate::proxy::outbound::connect_tcp_for_host;
-use crate::proxy::process_lookup::ProcessLookup;
+use crate::proxy::process_lookup::{ProcessInfo, ProcessLookup};
 use crate::telemetry::log_bus::{FilterLogEvent, LogStatus};
 use crate::telemetry::sqlite::StatKind;
-use bytes::Bytes;
-use http_body_util::Full;
+use dashmap::DashMap;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,13 +31,88 @@ struct RunningListener {
     handle: JoinHandle<()>,
 }
 
+struct RunningTransparent {
+    http_port: u16,
+    https_port: u16,
+    cancel: CancellationToken,
+    http_handle: JoinHandle<()>,
+    https_handle: JoinHandle<()>,
+}
+
 #[derive(Clone)]
 pub struct ProxyServer {
     ctx: ProxyContext,
     ca: CertificateAuthority,
     proc_lookup: ProcessLookup,
     running: Arc<AsyncMutex<Option<RunningListener>>>,
+    transparent: Arc<AsyncMutex<Option<RunningTransparent>>>,
     stop_token: Arc<RwLock<CancellationToken>>,
+}
+
+/// Extract TLS ClientHello SNI hostname from raw record bytes (non-destructive peek).
+pub fn peek_tls_sni(buf: &[u8]) -> Option<String> {
+    // TLS record header: type=0x16 (Handshake), version=0x03 0x00..0x04, length (2 bytes)
+    if buf.len() < 9 || buf[0] != 0x16 || buf[1] != 0x03 {
+        return None;
+    }
+    let record_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+    let end = (5 + record_len).min(buf.len());
+    let hs = &buf[5..end];
+    // Handshake type 0x01 = ClientHello
+    if hs.len() < 38 || hs[0] != 0x01 {
+        return None;
+    }
+    let mut pos = 4 + 2 + 32; // header(4) + version(2) + random(32)
+    if pos >= hs.len() {
+        return None;
+    }
+    let sid_len = hs[pos] as usize;
+    pos += 1 + sid_len;
+    if pos + 2 > hs.len() {
+        return None;
+    }
+    let cs_len = u16::from_be_bytes([hs[pos], hs[pos + 1]]) as usize;
+    pos += 2 + cs_len;
+    if pos + 1 > hs.len() {
+        return None;
+    }
+    let comp_len = hs[pos] as usize;
+    pos += 1 + comp_len;
+    if pos + 2 > hs.len() {
+        return None;
+    }
+    let ext_total = u16::from_be_bytes([hs[pos], hs[pos + 1]]) as usize;
+    pos += 2;
+    let ext_end = (pos + ext_total).min(hs.len());
+    while pos + 4 <= ext_end {
+        let ext_type = u16::from_be_bytes([hs[pos], hs[pos + 1]]);
+        let ext_len = u16::from_be_bytes([hs[pos + 2], hs[pos + 3]]) as usize;
+        pos += 4;
+        if pos + ext_len > ext_end {
+            break;
+        }
+        if ext_type == 0x0000 && ext_len >= 5 {
+            let list_len = u16::from_be_bytes([hs[pos], hs[pos + 1]]) as usize;
+            let mut s_pos = pos + 2;
+            let s_end = (s_pos + list_len).min(pos + ext_len);
+            while s_pos + 3 <= s_end {
+                let name_type = hs[s_pos];
+                let name_len = u16::from_be_bytes([hs[s_pos + 1], hs[s_pos + 2]]) as usize;
+                s_pos += 3;
+                if s_pos + name_len > s_end {
+                    break;
+                }
+                if name_type == 0 {
+                    return std::str::from_utf8(&hs[s_pos..s_pos + name_len])
+                        .ok()
+                        .map(|s| s.to_string());
+                }
+                s_pos += name_len;
+            }
+        }
+        pos += ext_len;
+    }
+    None
 }
 
 impl ProxyServer {
@@ -45,6 +122,7 @@ impl ProxyServer {
             ca,
             proc_lookup: ProcessLookup::new(),
             running: Arc::new(AsyncMutex::new(None)),
+            transparent: Arc::new(AsyncMutex::new(None)),
             stop_token: Arc::new(RwLock::new(CancellationToken::new())),
         }
     }
@@ -53,6 +131,293 @@ impl ProxyServer {
         if let Ok(guard) = self.stop_token.read() {
             guard.cancel();
         }
+    }
+
+    pub async fn stop_transparent(&self) {
+        let mut slot = self.transparent.lock().await;
+        if let Some(prev) = slot.take() {
+            prev.cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(2), prev.http_handle).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), prev.https_handle).await;
+        }
+    }
+
+    pub async fn ensure_transparent_started(
+        &self,
+        http_port: u16,
+        https_port: u16,
+        flow_procs: Arc<DashMap<(Ipv4Addr, u16), (ProcessInfo, Instant)>>,
+    ) -> Result<(), String> {
+        let mut slot = self.transparent.lock().await;
+        if let Some(cur) = slot.as_ref() {
+            if cur.http_port == http_port
+                && cur.https_port == https_port
+                && !cur.http_handle.is_finished()
+                && !cur.https_handle.is_finished()
+                && !cur.cancel.is_cancelled()
+            {
+                return Ok(());
+            }
+        }
+        if let Some(prev) = slot.take() {
+            prev.cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(2), prev.http_handle).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), prev.https_handle).await;
+        }
+
+        let http_listener = TcpListener::bind(("0.0.0.0", http_port))
+            .await
+            .map_err(|e| format!("绑定透明 HTTP 监听端口 0.0.0.0:{http_port} 失败: {e}"))?;
+        let https_listener = TcpListener::bind(("0.0.0.0", https_port))
+            .await
+            .map_err(|e| format!("绑定透明 HTTPS 监听端口 0.0.0.0:{https_port} 失败: {e}"))?;
+
+        let cancel = CancellationToken::new();
+        let c1 = cancel.clone();
+        let s1 = self.clone();
+        let fp1 = flow_procs.clone();
+        let http_handle = tokio::spawn(async move {
+            tracing::info!("AdGod transparent HTTP listener on 0.0.0.0:{http_port}");
+            loop {
+                tokio::select! {
+                    _ = c1.cancelled() => break,
+                    res = http_listener.accept() => {
+                        if let Ok((stream, peer_addr)) = res {
+                            let srv = s1.clone();
+                            let fp = fp1.clone();
+                            tokio::spawn(async move {
+                                let proc_info = match peer_addr.ip() {
+                                    IpAddr::V4(ip4) => fp
+                                        .get(&(ip4, peer_addr.port()))
+                                        .map(|e| e.0.clone())
+                                        .unwrap_or_else(|| ProcessInfo {
+                                            exe_name: "Unknown App".into(),
+                                            exe_path: String::new(),
+                                        }),
+                                    _ => ProcessInfo {
+                                        exe_name: "Unknown App".into(),
+                                        exe_path: String::new(),
+                                    },
+                                };
+                                let fallback_ip = peer_addr.ip().to_string();
+                                let io = TokioIo::new(stream);
+                                let service = service_fn(move |req: Request<Incoming>| {
+                                    let srv = srv.clone();
+                                    let proc_info = proc_info.clone();
+                                    let fallback_ip = fallback_ip.clone();
+                                    async move {
+                                        Ok::<_, Infallible>(
+                                            handle_http_request_transparent(
+                                                srv.ctx.clone(),
+                                                req,
+                                                "http",
+                                                Some(&fallback_ip),
+                                                proc_info,
+                                            )
+                                            .await,
+                                        )
+                                    }
+                                });
+                                let _ = http1::Builder::new()
+                                    .preserve_header_case(true)
+                                    .title_case_headers(true)
+                                    .serve_connection(io, service)
+                                    .with_upgrades()
+                                    .await;
+                            });
+                        }
+                    }
+                }
+            }
+        });
+
+        let c2 = cancel.clone();
+        let s2 = self.clone();
+        let fp2 = flow_procs;
+        let https_handle = tokio::spawn(async move {
+            tracing::info!("AdGod transparent HTTPS listener on 0.0.0.0:{https_port}");
+            loop {
+                tokio::select! {
+                    _ = c2.cancelled() => break,
+                    res = https_listener.accept() => {
+                        if let Ok((stream, peer_addr)) = res {
+                            let srv = s2.clone();
+                            let fp = fp2.clone();
+                            tokio::spawn(async move {
+                                srv.handle_transparent_tls(stream, peer_addr, fp).await;
+                            });
+                        }
+                    }
+                }
+            }
+        });
+
+        *slot = Some(RunningTransparent {
+            http_port,
+            https_port,
+            cancel,
+            http_handle,
+            https_handle,
+        });
+        Ok(())
+    }
+
+    async fn handle_transparent_tls(
+        &self,
+        mut stream: TcpStream,
+        peer_addr: SocketAddr,
+        flow_procs: Arc<DashMap<(Ipv4Addr, u16), (ProcessInfo, Instant)>>,
+    ) {
+        let start = Instant::now();
+        let orig_ip = peer_addr.ip().to_string();
+        let proc_info = match peer_addr.ip() {
+            IpAddr::V4(ip4) => flow_procs
+                .get(&(ip4, peer_addr.port()))
+                .map(|e| e.0.clone())
+                .unwrap_or_else(|| ProcessInfo {
+                    exe_name: "Unknown App".into(),
+                    exe_path: String::new(),
+                }),
+            _ => ProcessInfo {
+                exe_name: "Unknown App".into(),
+                exe_path: String::new(),
+            },
+        };
+
+        let mut peek_buf = [0u8; 2048];
+        let sni_opt = match tokio::time::timeout(Duration::from_secs(5), stream.peek(&mut peek_buf)).await {
+            Ok(Ok(n)) if n > 0 => peek_tls_sni(&peek_buf[..n]),
+            _ => None,
+        };
+        let target_host = sni_opt.clone().unwrap_or_else(|| orig_ip.clone());
+        let (filter_traffic, filter_https) = self.ctx.app_filtering_flags(&proc_info);
+        let cfg = self.ctx.settings.read().map(|g| g.clone()).unwrap_or_default();
+        let protection_on = cfg.protection_enabled && filter_traffic;
+        let (company, category) = lookup_company_owned(&target_host);
+
+        if protection_on {
+            if let Some(rule) = self.ctx.dns.is_domain_blocked(&target_host) {
+                self.ctx.record_app_seen(&proc_info, true);
+                self.ctx.log_bus.push(FilterLogEvent::new(
+                    "HTTPS",
+                    "SNI",
+                    format!("https://{target_host}"),
+                    &target_host,
+                    "tunnel",
+                    LogStatus::Blocked,
+                    Some(403),
+                    &proc_info.exe_name,
+                    &company,
+                    &category,
+                    Some(rule),
+                    Some("DNS 过滤列表".into()),
+                    vec!["WinDivert".into()],
+                    2_048,
+                    start.elapsed().as_millis() as u64,
+                ));
+                self.ctx.stats_db.record(
+                    StatKind::DnsBlocked,
+                    &company,
+                    &category,
+                    &proc_info.exe_name,
+                    &proc_info.exe_path,
+                    &target_host,
+                    2_048,
+                );
+                return;
+            }
+        }
+
+        let should_mitm = protection_on
+            && filter_https
+            && sni_opt.is_some()
+            && self.ca.is_installed()
+            && !self.ctx.should_exclude_https(&target_host)
+            && !self.ctx.adblock.is_domain_allowlisted(&target_host, &target_host);
+
+        if !should_mitm {
+            let connect_host = sni_opt.as_deref().unwrap_or(&orig_ip);
+            let Ok((mut upstream, used_proxy)) = connect_tcp_for_host(connect_host, 443, &cfg).await else {
+                return;
+            };
+            self.ctx.record_app_seen(&proc_info, false);
+            self.ctx.log_bus.push(FilterLogEvent::new(
+                "HTTPS",
+                "SNI",
+                format!("https://{target_host}"),
+                &target_host,
+                "tunnel",
+                LogStatus::Bypassed,
+                Some(200),
+                &proc_info.exe_name,
+                &company,
+                &category,
+                None,
+                Some(if used_proxy { "WinDivert 透传 → 链式代理" } else { "WinDivert 透明透传" }.into()),
+                if used_proxy { vec!["WinDivert".into(), "Via Proxy".into()] } else { vec!["WinDivert".into()] },
+                0,
+                start.elapsed().as_millis() as u64,
+            ));
+            self.ctx.stats_db.record(
+                StatKind::Allowed,
+                &company,
+                &category,
+                &proc_info.exe_name,
+                &proc_info.exe_path,
+                &target_host,
+                0,
+            );
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+            return;
+        }
+
+        let start_handshake = match LazyConfigAcceptor::new(
+            rustls::server::Acceptor::default(),
+            stream,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(_) => {
+                if cfg.network.bypass_pinned_certs {
+                    self.ctx.record_pinned_host(&target_host);
+                }
+                return;
+            }
+        };
+        let Ok(server_cfg) = self.ca.server_config_for_hosts(&target_host, None) else {
+            return;
+        };
+        let tls_stream = match start_handshake.into_stream(server_cfg).await {
+            Ok(s) => s,
+            Err(_) => {
+                if cfg.network.bypass_pinned_certs {
+                    self.ctx.record_pinned_host(&target_host);
+                    let _ = self.ctx.record_app_tls_failure(&proc_info.exe_name);
+                }
+                return;
+            }
+        };
+
+        let ctx = self.ctx.clone();
+        let host_for_req = target_host.clone();
+        let inner_io = TokioIo::new(tls_stream);
+        let inner_service = service_fn(move |inner_req: Request<Incoming>| {
+            let ctx = ctx.clone();
+            let proc_info = proc_info.clone();
+            let host = host_for_req.clone();
+            async move {
+                Ok::<_, Infallible>(
+                    handle_http_request(ctx, inner_req, "https", Some(&host), proc_info).await,
+                )
+            }
+        });
+        let _ = http1::Builder::new()
+            .preserve_header_case(true)
+            .title_case_headers(true)
+            .serve_connection(inner_io, inner_service)
+            .with_upgrades()
+            .await;
     }
 
     pub async fn ensure_started(&self, host: String, port: u16) -> Result<(), String> {
@@ -153,7 +518,11 @@ impl ProxyServer {
             }
         }
 
-        let proc_info = self.proc_lookup.lookup(peer_addr);
+        let (peer_pid, proc_info) = self.proc_lookup.lookup_with_pid(peer_addr);
+        if !cfg!(test) && peer_pid == Some(std::process::id()) {
+            tracing::warn!("Refusing self-looped HTTP connection from AdGod ({peer_addr})");
+            return;
+        }
         let io = TokioIo::new(stream);
         let srv = self.clone();
 
@@ -181,7 +550,11 @@ impl ProxyServer {
 
     async fn handle_socks5_client(&self, mut stream: TcpStream, peer_addr: SocketAddr, proxy_port: u16) {
         let start = Instant::now();
-        let proc_info = self.proc_lookup.lookup(peer_addr);
+        let (peer_pid, proc_info) = self.proc_lookup.lookup_with_pid(peer_addr);
+        if !cfg!(test) && peer_pid == Some(std::process::id()) {
+            tracing::warn!("Refusing self-looped SOCKS5 connection from AdGod ({peer_addr})");
+            return;
+        }
 
         // RFC 1928 Greeting
         let mut hdr = [0u8; 2];
@@ -316,6 +689,15 @@ impl ProxyServer {
             0,
             start.elapsed().as_millis() as u64,
         ));
+        self.ctx.stats_db.record(
+            StatKind::Allowed,
+            &company,
+            &category,
+            &proc_info.exe_name,
+            &proc_info.exe_path,
+            &target_host,
+            0,
+        );
         let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
     }
 
@@ -332,7 +714,7 @@ impl ProxyServer {
         if target_host.is_empty() {
             return Response::builder()
                 .status(StatusCode::BAD_REQUEST)
-                .body(Full::new(Bytes::from_static(b"Missing CONNECT authority")))
+                .body(full_body("Missing CONNECT authority"))
                 .unwrap();
         }
 
@@ -342,7 +724,7 @@ impl ProxyServer {
         {
             return Response::builder()
                 .status(StatusCode::FORBIDDEN)
-                .body(Full::new(Bytes::from_static(b"Proxy loop prevented")))
+                .body(full_body("Proxy loop prevented"))
                 .unwrap();
         }
 
@@ -390,7 +772,7 @@ impl ProxyServer {
                 );
                 return Response::builder()
                     .status(StatusCode::FORBIDDEN)
-                    .body(Full::new(Bytes::from_static(b"Blocked by AdGod")))
+                    .body(full_body("Blocked by AdGod"))
                     .unwrap();
             }
         }
@@ -425,7 +807,7 @@ impl ProxyServer {
                         return Response::builder()
                             .status(StatusCode::BAD_GATEWAY)
                             .header("content-type", "text/plain; charset=utf-8")
-                            .body(Full::new(Bytes::from(format!("AdGod upstream error: {e}"))))
+                            .body(full_body(format!("AdGod upstream error: {e}")))
                             .unwrap();
                     }
                 };
@@ -456,6 +838,15 @@ impl ProxyServer {
                 0,
                 start.elapsed().as_millis() as u64,
             ));
+            ctx.stats_db.record(
+                StatKind::Allowed,
+                &company,
+                &category,
+                &proc_info.exe_name,
+                &proc_info.exe_path,
+                &host_clone,
+                0,
+            );
 
             tokio::spawn(async move {
                 let upgraded = match hyper::upgrade::on(req).await {
@@ -471,7 +862,7 @@ impl ProxyServer {
 
             return Response::builder()
                 .status(StatusCode::OK)
-                .body(Full::new(Bytes::new()))
+                .body(empty_body())
                 .unwrap();
         }
 
@@ -606,12 +997,13 @@ impl ProxyServer {
                 .preserve_header_case(true)
                 .title_case_headers(true)
                 .serve_connection(inner_io, inner_service)
+                .with_upgrades()
                 .await;
         });
 
         Response::builder()
             .status(StatusCode::OK)
-            .body(Full::new(Bytes::new()))
+            .body(empty_body())
             .unwrap()
     }
 }
@@ -645,8 +1037,10 @@ mod tests {
     use crate::telemetry::log_bus::LogBus;
     use crate::telemetry::sqlite::StatsDb;
     use dashmap::{DashMap, DashSet};
+    use bytes::Bytes;
     use flate2::write::GzEncoder;
     use flate2::Compression;
+    use http_body_util::Full;
     use std::fs;
     use std::io::Write;
     use std::sync::{Arc, RwLock};
@@ -731,7 +1125,8 @@ mod tests {
             dns: dns.clone(),
             log_bus: log_bus.clone(),
             stats_db: stats_db.clone(),
-            upstream_direct: ProxyContext::build_direct_client(dns),
+            upstream_direct: ProxyContext::build_direct_client(dns.clone()),
+            upstream_direct_h1: ProxyContext::build_direct_client_h1(dns),
             upstream_proxied: Arc::new(arc_swap::ArcSwap::from_pointee(
                 ProxyContext::build_proxied_client(&settings),
             )),
@@ -930,7 +1325,8 @@ mod tests {
             dns: dns.clone(),
             log_bus: log_bus.clone(),
             stats_db,
-            upstream_direct: ProxyContext::build_direct_client(dns),
+            upstream_direct: ProxyContext::build_direct_client(dns.clone()),
+            upstream_direct_h1: ProxyContext::build_direct_client_h1(dns),
             upstream_proxied: Arc::new(arc_swap::ArcSwap::from_pointee(
                 ProxyContext::build_proxied_client(&settings),
             )),
@@ -1009,5 +1405,173 @@ mod tests {
 
         server.stop();
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn streams_non_html_without_buffering_and_proxies_websocket_echo() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let tmp = std::env::temp_dir().join(format!("adgod_stream_ws_{}", Uuid::new_v4()));
+        fs::create_dir_all(tmp.join("filters")).unwrap();
+
+        // 1. Mock streaming + WebSocket echo origin server
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_port = origin_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                if let Ok((mut stream, _)) = origin_listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let Ok(n) = stream.read(&mut buf).await else { return };
+                        let req_text = String::from_utf8_lossy(&buf[..n]);
+                        if req_text.contains("GET /stream") {
+                            let _ = stream
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nCHUNK1\r\n",
+                                )
+                                .await;
+                            let _ = stream.flush().await;
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                            let _ = stream.write_all(b"6\r\nCHUNK2\r\n0\r\n\r\n").await;
+                            let _ = stream.flush().await;
+                        } else if req_text.to_ascii_lowercase().contains("upgrade: websocket") {
+                            let _ = stream
+                                .write_all(
+                                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+                                )
+                                .await;
+                            let _ = stream.flush().await;
+                            let mut echo = [0u8; 128];
+                            if let Ok(m) = stream.read(&mut echo).await {
+                                if m > 0 {
+                                    let _ = stream.write_all(&echo[..m]).await;
+                                    let _ = stream.flush().await;
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        });
+
+        // 2. Start AdGod proxy
+        let mut settings = AppSettings::default();
+        settings.protection_enabled = true;
+        settings.dns.enabled = false;
+        let settings_arc = Arc::new(RwLock::new(settings.clone()));
+        let adblock = AdblockManager::new(&settings, &tmp);
+        let bs = BrowsingSecurityEngine::new(&tmp);
+        let log_bus = LogBus::new();
+        let stats_db = StatsDb::open(&tmp.join("stats.db")).unwrap();
+        let dns = DnsService::new(&settings, &tmp, log_bus.clone(), stats_db.clone());
+        let ca = CertificateAuthority::load_or_create(&tmp).unwrap();
+        let ctx = ProxyContext {
+            data_dir: tmp.clone(),
+            settings: settings_arc,
+            adblock,
+            browsing_security: bs,
+            dns: dns.clone(),
+            log_bus: log_bus.clone(),
+            stats_db,
+            upstream_direct: ProxyContext::build_direct_client(dns.clone()),
+            upstream_direct_h1: ProxyContext::build_direct_client_h1(dns),
+            upstream_proxied: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
+            pinned_bypass_hosts: Arc::new(DashSet::new()),
+            tls_fail_counts: Arc::new(DashMap::new()),
+            auto_bypass_https_apps: Arc::new(DashSet::new()),
+            discovered_apps: Arc::new(DashMap::new()),
+        };
+
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let server = ProxyServer::new(ctx, ca);
+        server.ensure_started("127.0.0.1".into(), proxy_port).await.unwrap();
+
+        // Test 1: First chunk arrives BEFORE origin sleeps 600ms
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{proxy_port}")).unwrap())
+            .build()
+            .unwrap();
+        let t0 = Instant::now();
+        let mut resp = client
+            .get(format!("http://127.0.0.1:{origin_port}/stream"))
+            .send()
+            .await
+            .unwrap();
+        let first_chunk = resp.chunk().await.unwrap().unwrap();
+        let first_elapsed = t0.elapsed();
+        assert_eq!(&first_chunk[..], b"CHUNK1");
+        assert!(
+            first_elapsed < Duration::from_millis(450),
+            "Expected unbuffered streaming delivery, got {first_elapsed:?}"
+        );
+        let second_chunk = resp.chunk().await.unwrap().unwrap();
+        assert_eq!(&second_chunk[..], b"CHUNK2");
+
+        // Test 2: WebSocket 101 Switching Protocols + bidirectional echo
+        let mut ws = TcpStream::connect(format!("127.0.0.1:{proxy_port}")).await.unwrap();
+        ws.write_all(
+            format!(
+                "GET http://127.0.0.1:{origin_port}/ws HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut head = vec![0u8; 512];
+        let hn = ws.read(&mut head).await.unwrap();
+        let head_str = String::from_utf8_lossy(&head[..hn]);
+        assert!(head_str.contains("101"), "Expected 101, got: {head_str}");
+        ws.write_all(b"PING_WS_123").await.unwrap();
+        let mut echoed = [0u8; 11];
+        ws.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"PING_WS_123");
+
+        // Test 3: Log entry captures request & response headers
+        let logs = log_bus.snapshot(10);
+        assert!(logs.iter().any(|l| l.request_type == "websocket" && !l.response_headers.is_empty()));
+
+        server.stop();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn peeks_tls_client_hello_sni() {
+        let host = b"example.com";
+        let mut sni_ext = Vec::new();
+        // server_name extension payload: list_len(2) + type(1) + name_len(2) + name
+        let list_len = (1 + 2 + host.len()) as u16;
+        sni_ext.extend_from_slice(&0x0000u16.to_be_bytes());
+        sni_ext.extend_from_slice(&(list_len + 2).to_be_bytes());
+        sni_ext.extend_from_slice(&list_len.to_be_bytes());
+        sni_ext.push(0x00);
+        sni_ext.extend_from_slice(&(host.len() as u16).to_be_bytes());
+        sni_ext.extend_from_slice(host);
+
+        let mut ch = Vec::new();
+        ch.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy version
+        ch.extend_from_slice(&[0u8; 32]); // random
+        ch.push(0); // session id len
+        ch.extend_from_slice(&2u16.to_be_bytes()); // cipher suites len
+        ch.extend_from_slice(&[0x13, 0x01]);
+        ch.push(1); // compression len
+        ch.push(0);
+        ch.extend_from_slice(&(sni_ext.len() as u16).to_be_bytes());
+        ch.extend_from_slice(&sni_ext);
+
+        let mut hs = vec![0x01]; // ClientHello
+        let hs_len = ch.len() as u32;
+        hs.push(((hs_len >> 16) & 0xFF) as u8);
+        hs.push(((hs_len >> 8) & 0xFF) as u8);
+        hs.push((hs_len & 0xFF) as u8);
+        hs.extend_from_slice(&ch);
+
+        let mut record = vec![0x16, 0x03, 0x01];
+        record.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+        record.extend_from_slice(&hs);
+
+        assert_eq!(peek_tls_sni(&record).as_deref(), Some("example.com"));
+        assert_eq!(peek_tls_sni(b"GET / HTTP/1.1"), None);
     }
 }

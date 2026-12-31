@@ -7,6 +7,9 @@ import type { PageId } from "./types/ipc";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { ToastHost } from "./components/ToastHost";
+import { OnboardingWizard } from "./components/OnboardingWizard";
+import { HomeImportDialog } from "./components/HomeImportDialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HomePage } from "./pages/HomePage";
 import { ProtectionPage } from "./pages/ProtectionPage";
 import { StatisticsPage } from "./pages/StatisticsPage";
@@ -20,30 +23,45 @@ import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 export function App() {
-  const [history, setHistory] = useState<PageId[]>(["home"]);
-  const [historyIdx, setHistoryIdx] = useState(0);
+  const [nav, setNav] = useState<{ history: PageId[]; idx: number }>({
+    history: ["home"],
+    idx: 0,
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const activePage = history[historyIdx];
+  const [wizardForcedOpen, setWizardForcedOpen] = useState(false);
+  const [wizardDismissed, setWizardDismissed] = useState(false);
 
-  const navigate = useCallback(
-    (page: PageId) => {
-      setHistory((prev) => {
-        if (prev[historyIdx] === page) return prev;
-        const sliced = prev.slice(0, historyIdx + 1);
-        return [...sliced, page];
-      });
-      setHistoryIdx((prev) => prev + 1);
-    },
-    [historyIdx]
-  );
+  const safeIdx = Math.min(Math.max(nav.idx, 0), Math.max(nav.history.length - 1, 0));
+  const activePage: PageId = nav.history[safeIdx] ?? "home";
+
+  const navigate = useCallback((page: PageId) => {
+    setNav((prev) => {
+      const curIdx = Math.min(Math.max(prev.idx, 0), Math.max(prev.history.length - 1, 0));
+      if (prev.history[curIdx] === page) {
+        return curIdx === prev.idx ? prev : { ...prev, idx: curIdx };
+      }
+      const sliced = prev.history.slice(0, curIdx + 1);
+      return { history: [...sliced, page], idx: sliced.length };
+    });
+  }, []);
+
+  const resetToHome = useCallback(() => {
+    setNav({ history: ["home"], idx: 0 });
+  }, []);
 
   const goBack = useCallback(() => {
-    setHistoryIdx((i) => Math.max(0, i - 1));
+    setNav((prev) => {
+      const curIdx = Math.min(Math.max(prev.idx, 0), Math.max(prev.history.length - 1, 0));
+      return curIdx > 0 ? { ...prev, idx: curIdx - 1 } : prev;
+    });
   }, []);
 
   const goForward = useCallback(() => {
-    setHistoryIdx((i) => Math.min(history.length - 1, i + 1));
-  }, [history.length]);
+    setNav((prev) => {
+      const curIdx = Math.min(Math.max(prev.idx, 0), Math.max(prev.history.length - 1, 0));
+      return curIdx < prev.history.length - 1 ? { ...prev, idx: curIdx + 1 } : prev;
+    });
+  }, []);
 
   useEffect(() => {
     const onMouseUp = (e: MouseEvent) => {
@@ -86,16 +104,98 @@ export function App() {
           <div style={{ fontSize: 18, fontWeight: 700, color: "var(--text-primary)" }}>
             AdGod
           </div>
-          <div className="inline-row" style={{ fontSize: 13 }}>
-            <Loader2 size={15} className="spin" style={{ color: "var(--accent)" }} />
-            <span>{dict.home.startingApp}</span>
-          </div>
+          {rg.initError && !rg.loading ? (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 10,
+                maxWidth: 420,
+                textAlign: "center",
+              }}
+            >
+              <div style={{ fontSize: 13, color: "var(--danger)", wordBreak: "break-word" }}>
+                {rg.initError}
+              </div>
+              <div className="inline-row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void rg.refreshDashboard(true)}
+                >
+                  重试 / Retry
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => window.location.reload()}
+                >
+                  重新加载 / Reload
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="inline-row" style={{ fontSize: 13 }}>
+              <Loader2 size={15} className="spin" style={{ color: "var(--accent)" }} />
+              <span>{dict.home.startingApp}</span>
+            </div>
+          )}
         </div>
+        <ToastHost toasts={rg.toasts} />
       </div>
     );
   }
 
   const snap = rg.dashboard;
+  const showOnboarding =
+    wizardForcedOpen || (!wizardDismissed && !snap.settings.general.onboardingCompleted);
+
+  if (showOnboarding) {
+    return (
+      <div className="app-shell">
+        <div className="app-right">
+          <TitleBar
+            canGoBack={false}
+            canGoForward={false}
+            onBack={() => {}}
+            onForward={() => {}}
+          />
+          <OnboardingWizard
+            snapshot={snap}
+            osDark={osDark}
+            protectionTransition={rg.protectionTransition}
+            onThemeChange={setTheme}
+            onSaveSettings={rg.saveSettings}
+            onUpdateNetwork={rg.updateNetwork}
+            onUpdateOutbound={rg.updateOutboundProxy}
+            onToggleProtection={rg.toggleProtection}
+            onInstallCa={rg.installRootCa}
+            onSetFirefoxRoots={rg.setFirefoxEnterpriseRoots}
+            onDetectProxy={rg.detectLocalProxy}
+            onDownloadWinDivert={rg.downloadWinDivertDriver}
+            onRelaunchAdmin={rg.relaunchAsAdmin}
+            onConfigureAutostart={rg.configureAutostart}
+            onUpdateAllFilters={rg.updateAllFilters}
+            onOpenLocalPath={rg.openLocalPath}
+            onClose={() => {
+              setWizardForcedOpen(false);
+              setWizardDismissed(true);
+              resetToHome();
+            }}
+          />
+        </div>
+        <HomeImportDialog
+          dict={dict}
+          profile={rg.homeImportProfile}
+          onProbe={rg.probeAdGodHome}
+          onApply={rg.applyHomeImport}
+          onClose={rg.dismissHomeImport}
+        />
+        <ToastHost toasts={rg.toasts} />
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -111,13 +211,14 @@ export function App() {
 
       <div className="app-right">
         <TitleBar
-          canGoBack={historyIdx > 0}
-          canGoForward={historyIdx < history.length - 1}
+          canGoBack={safeIdx > 0}
+          canGoForward={safeIdx < nav.history.length - 1}
           onBack={goBack}
           onForward={goForward}
         />
 
         <main className={`main-content${activePage === "home" ? " home-content" : ""}`}>
+          <ErrorBoundary onResetHome={resetToHome}>
           {activePage === "home" && (
             <HomePage
               dict={dict}
@@ -125,6 +226,7 @@ export function App() {
               protectionTransition={rg.protectionTransition}
               onToggleProtection={rg.toggleProtection}
               onInstallCa={rg.installRootCa}
+              onRelaunchAdmin={rg.relaunchAsAdmin}
               onNavigate={navigate}
             />
           )}
@@ -155,6 +257,7 @@ export function App() {
           {activePage === "statistics" && (
             <StatisticsPage
               dict={dict}
+              liveStats24h={snap.stats24h}
               getStatistics={rg.getStatistics}
               onClearStats={rg.clearStatistics}
               onNavigate={navigate}
@@ -187,6 +290,7 @@ export function App() {
             <AdBlockerPage
               dict={dict}
               adBlocker={snap.settings.adBlocker}
+              autoUpdateHours={snap.settings.general.autoUpdateFiltersHours}
               onSetEnabled={rg.setAdBlockerEnabled}
               onToggleSub={rg.toggleSubscription}
               onAddSub={rg.addSubscription}
@@ -219,6 +323,8 @@ export function App() {
               onUpdate={rg.updateDns}
               onTestLatency={rg.testDnsLatency}
               onAddCustom={rg.addCustomDns}
+              onProbeAdGodHome={rg.probeAdGodHome}
+              onOpenHomeImport={rg.openHomeImportFromRaw}
               onClearCache={rg.clearDnsCache}
               onBindPort53={rg.applySystemDnsPort53}
               onRestoreDns={rg.restoreSystemDns}
@@ -267,13 +373,37 @@ export function App() {
               onExportCa={rg.exportRootCa}
               onSetFirefoxRoots={rg.setFirefoxEnterpriseRoots}
               onClearPinned={rg.clearPinnedBypass}
+              onDownloadWinDivert={rg.downloadWinDivertDriver}
+              onRelaunchAdmin={rg.relaunchAsAdmin}
+              onConfigureAutostart={rg.configureAutostart}
+              onRerunOnboarding={() => {
+                setWizardDismissed(false);
+                setWizardForcedOpen(true);
+              }}
               onExportDiagnostics={rg.exportDiagnostics}
+              onExportPortableConfig={rg.exportPortableConfigV1}
+              onImportPortableConfig={rg.importPortableConfigV1}
+              onOpenHomeImport={rg.openHomeImportFromRaw}
               onEmergencyResetProxy={rg.emergencyResetProxy}
+              onSaveWebDav={rg.updateWebDavSettings}
+              onTestWebDav={rg.testWebDavConnection}
+              onWebDavBackupNow={rg.webDavBackupNow}
+              onWebDavListBackups={rg.webDavListBackups}
+              onWebDavRestoreBackup={rg.webDavRestoreBackup}
+              onWebDavDeleteBackup={rg.webDavDeleteBackup}
             />
           )}
+          </ErrorBoundary>
         </main>
       </div>
 
+      <HomeImportDialog
+        dict={dict}
+        profile={rg.homeImportProfile}
+        onProbe={rg.probeAdGodHome}
+        onApply={rg.applyHomeImport}
+        onClose={rg.dismissHomeImport}
+      />
       <ToastHost toasts={rg.toasts} />
     </div>
   );

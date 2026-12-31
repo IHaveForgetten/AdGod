@@ -15,6 +15,7 @@ import { useDialogLightDismiss } from "../utils/dialog";
 
 interface StatisticsPageProps {
   dict: Dict;
+  liveStats24h?: StatisticsBundle;
   getStatistics: (range: string) => Promise<StatisticsBundle>;
   onClearStats: () => Promise<void>;
   onNavigate: (page: PageId) => void;
@@ -24,13 +25,14 @@ type StatsTab = "overview" | "companies" | "domains";
 
 export function StatisticsPage({
   dict,
+  liveStats24h,
   getStatistics,
   onClearStats,
   onNavigate,
 }: StatisticsPageProps) {
   const [range, setRange] = useState<"24h" | "7d" | "30d" | "all">("24h");
   const [tab, setTab] = useState<StatsTab>("overview");
-  const [bundle, setBundle] = useState<StatisticsBundle | null>(null);
+  const [bundle, setBundle] = useState<StatisticsBundle | null>(liveStats24h ?? null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -48,7 +50,17 @@ export function StatisticsPage({
 
   useEffect(() => {
     load(range);
+    const id = window.setInterval(() => {
+      load(range);
+    }, 5000);
+    return () => window.clearInterval(id);
   }, [range]);
+
+  useEffect(() => {
+    if (range === "24h" && liveStats24h) {
+      setBundle(liveStats24h);
+    }
+  }, [range, liveStats24h]);
 
   useEffect(() => {
     const d = dialogRef.current;
@@ -71,8 +83,14 @@ export function StatisticsPage({
   const ov = bundle?.overview;
   const ads = ov?.adsBlocked ?? 0;
   const trackers = ov?.trackersBlocked ?? 0;
+  const dnsBlocked = ov?.dnsBlocked ?? 0;
+  const threats = ov?.threatsBlocked ?? 0;
+  const dnsThreats = dnsBlocked + threats;
+  const totalBlocked = ads + trackers + dnsThreats;
   const totalReq = ov?.totalRequests ?? 0;
-  const maxBar = Math.max(totalReq, ads, trackers, 1);
+  const blockRate =
+    totalReq > 0 ? Math.min(100, Math.round((totalBlocked / totalReq) * 100)) : 0;
+  const maxBar = Math.max(totalReq, totalBlocked, 1);
 
   return (
     <div style={{ maxWidth: 920 }}>
@@ -172,6 +190,19 @@ export function StatisticsPage({
         </div>
 
         <div className="ag-stat-col">
+          <div className="ag-stat-num dns">{formatNumber(dnsThreats)}</div>
+          <div className="ag-stat-label">{dict.stats.dnsThreatsLabel}</div>
+          <div className="ag-stat-bar">
+            <span
+              style={{
+                width: `${Math.min(100, Math.round((dnsThreats / maxBar) * 100))}%`,
+                background: "var(--accent)",
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="ag-stat-col">
           <div className="ag-stat-num total">{formatNumber(totalReq)}</div>
           <div className="ag-stat-label">{dict.stats.totalLabel}</div>
           <div className="ag-stat-bar">
@@ -192,9 +223,8 @@ export function StatisticsPage({
         </span>
         <div className="spacer" />
         <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-          DNS: {formatNumber(ov?.dnsBlocked ?? 0)} · {dict.home.kpiThreats}:{" "}
-          {formatNumber(ov?.threatsBlocked ?? 0)} · {dict.home.kpiSaved}:{" "}
-          {formatBytes(ov?.bytesSaved ?? 0)}
+          {dict.stats.totalBlockedShort}: {formatNumber(totalBlocked)} ({blockRate}%) ·{" "}
+          {dict.home.kpiSaved}: {formatBytes(ov?.bytesSaved ?? 0)}
         </span>
       </div>
 
@@ -290,18 +320,26 @@ export function StatisticsPage({
             <div className="row-title" style={{ marginBottom: 10 }}>
               {dict.home.trendTitle}
             </div>
-            <TrendChart points={ov?.timeline ?? []} height={172} />
+            <TrendChart
+              points={ov?.timeline ?? []}
+              height={190}
+              range={range}
+              emptyLabel={dict.stats.noData}
+              blockedLabel={dict.stats.chartBlocked}
+              requestsLabel={dict.stats.chartRequests}
+            />
           </div>
           <div className="card">
             <div className="row-title" style={{ marginBottom: 12 }}>
               {dict.stats.breakdown}
             </div>
             <DonutChart
+              centerLabel={dict.stats.chartBlocked}
               slices={[
-                { label: "Ads", value: ads, color: "#E05A47" },
-                { label: "Trackers", value: trackers, color: "#E59A38" },
-                { label: "DNS", value: ov?.dnsBlocked ?? 0, color: "#67B279" },
-                { label: "Threats", value: ov?.threatsBlocked ?? 0, color: "#A78BFA" },
+                { label: dict.stats.sliceAds, value: ads, color: "#E05A47" },
+                { label: dict.stats.sliceTrackers, value: trackers, color: "#E59A38" },
+                { label: dict.stats.sliceDns, value: dnsBlocked, color: "#67B279" },
+                { label: dict.stats.sliceThreats, value: threats, color: "#A78BFA" },
               ]}
             />
           </div>
@@ -331,7 +369,7 @@ export function StatisticsPage({
                   {bundle.companies.map((row) => {
                     const pct =
                       row.totalRequests > 0
-                        ? Math.round((row.blockedRequests / row.totalRequests) * 100)
+                        ? Math.min(100, Math.round((row.blockedRequests / row.totalRequests) * 100))
                         : 0;
                     return (
                       <tr key={row.company}>
@@ -370,7 +408,7 @@ export function StatisticsPage({
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Domain</th>
+                  <th>{dict.stats.domainCol}</th>
                   <th>{dict.stats.requestsCol}</th>
                   <th>{dict.stats.blockedCol}</th>
                   <th>{dict.stats.savedCol}</th>

@@ -1,10 +1,17 @@
 use crate::config::models::{
-    AppSettings, BrowsingSecuritySettings, DnsServerPreset, DnsSettings, FilterCategory,
-    FilterSubscription, ManagedApp, NetworkSettings, OutboundProxySettings, StealthSettings,
-    UserRuleEntry, UserScriptItem,
+    AppSettings, BrowsingSecuritySettings, CaptureMode, DnsServerPreset, DnsSettings,
+    FilterCategory, FilterSubscription, ManagedApp, NetworkSettings, OutboundProxySettings,
+    StealthSettings, UserRuleEntry, UserScriptItem, WebDavSettings,
 };
 use crate::dns::cache::DnsCacheStats;
-use crate::dns::upstream::measure_server_latency;
+use crate::dns::home_import::{
+    apply_portable_config_v1, build_adgod_home_preset,
+    export_portable_config_v1 as build_portable_config_v1, fetch_home_portable_config_v1,
+    parse_home_import_payload as run_parse_home_import_payload,
+    parse_portable_config_v1, ApplyHomeImportRequest, HomeImportProfile,
+    PortableConfigImportSummary, PortableImportOptions, ADGOD_HOME_PRESET_ID,
+};
+use crate::dns::upstream::{measure_server_latency, probe_adgod_home as run_probe_adgod_home, AdGodHomeProbeResult};
 use crate::engine::browsing_security::TempBypassEntry;
 use crate::engine::filter_updater::{download_subscription, download_text_direct};
 use crate::engine::userscripts::parse_userscript;
@@ -12,13 +19,15 @@ use crate::proxy::ca::CertStatus;
 use crate::proxy::outbound::{
     active_internal_proxy_url, detect_running_local_proxy, test_upstream_uri, OutboundTarget,
 };
+use crate::proxy::windivert::{extract_windivert_zip_to, WinDivertStatus, WINDIVERT_RELEASE_ZIP_URL};
 use crate::state::AppState;
-use crate::system::{win_cert, win_dns, win_proxy, win_window};
+use crate::system::{webdav, win_cert, win_dns, win_proxy, win_window};
 use crate::telemetry::log_bus::FilterLogEvent;
 use crate::telemetry::sqlite::StatisticsBundle;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
@@ -30,12 +39,14 @@ pub struct DashboardSnapshot {
     pub active_system_proxy: Option<String>,
     pub chained_upstream: Option<String>,
     pub extension_integration: crate::bridge::ExtensionIntegrationInfo,
+    pub windivert_status: WinDivertStatus,
     pub engine_loading: bool,
     pub total_ad_rules: usize,
     pub total_dns_rules: usize,
     pub dns_cache: DnsCacheStats,
     pub stats_24h: StatisticsBundle,
     pub is_elevated: bool,
+    pub autostart_elevated: bool,
     pub data_dir: String,
     pub pinned_hosts: Vec<String>,
 }
@@ -64,35 +75,165 @@ pub fn get_dashboard_state(state: State<'_, AppState>) -> DashboardSnapshot {
         active_system_proxy: win_proxy::get_active_proxy_server(),
         chained_upstream,
         extension_integration: state.extension_integration_info(),
+        windivert_status: state.windivert.status(&state.data_dir),
         engine_loading: state.is_engine_loading(),
         total_ad_rules: state.adblock.total_rules(),
         total_dns_rules: state.dns.rule_count(),
         dns_cache: state.dns.cache_stats(),
         stats_24h: state.stats_db.query_bundle("24h"),
         is_elevated: win_dns::is_elevated(),
+        autostart_elevated: crate::system::win_autostart::get_autostart_status().elevated_task,
         data_dir: state.data_dir.to_string_lossy().to_string(),
         pinned_hosts,
         settings,
     }
 }
 
-async fn sync_system_proxy_for_settings(st: &AppState, saved: &AppSettings) -> Result<(), String> {
-    if !saved.network.manage_system_proxy {
+pub async fn apply_capture_mode_for_settings(st: &AppState, saved: &AppSettings) -> Result<(), String> {
+    if !saved.protection_enabled {
+        st.windivert.stop();
+        st.proxy.stop_transparent().await;
+        if saved.network.manage_system_proxy {
+            let data_dir = st.data_dir.clone();
+            tokio::task::spawn_blocking(move || win_proxy::restore_system_proxy(&data_dir))
+                .await
+                .map_err(|e| format!("恢复系统代理任务失败: {e}"))??;
+        }
         return Ok(());
     }
-    let need_proxy = saved.protection_enabled;
-    let data_dir = st.data_dir.clone();
-    if need_proxy {
-        let host = saved.network.proxy_host.clone();
-        let port = saved.network.proxy_port;
-        tokio::task::spawn_blocking(move || win_proxy::enable_system_proxy(&data_dir, &host, port))
+
+    match saved.network.capture_mode {
+        CaptureMode::WinDivert => {
+            // Release Windows system proxy before enabling WinDivert kernel reflection
+            let data_dir = st.data_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || win_proxy::restore_system_proxy(&data_dir))
+                .await;
+
+            // Ensure regular local proxy listener is running as loopback NAT target (e.g. 127.0.0.1:18080)
+            st.proxy
+                .ensure_started(saved.network.proxy_host.clone(), saved.network.proxy_port)
+                .await?;
+
+            st.proxy
+                .ensure_transparent_started(
+                    saved.network.transparent_http_port,
+                    saved.network.transparent_https_port,
+                    st.windivert.flow_procs.clone(),
+                )
+                .await?;
+
+            let wd = st.windivert.clone();
+            let dd = st.data_dir.clone();
+            let block_quic = saved.network.windivert_block_quic;
+            let redirect_tcp = saved.network.windivert_redirect_tcp;
+            let hp = saved.network.transparent_http_port;
+            let hsp = saved.network.transparent_https_port;
+            let local_proxy_port = saved.network.proxy_port;
+            let upstream_proxy_port =
+                crate::proxy::outbound::resolve_loopback_upstream_port(saved);
+            let res = tokio::task::spawn_blocking(move || {
+                wd.start(
+                    &dd,
+                    block_quic,
+                    redirect_tcp,
+                    hp,
+                    hsp,
+                    local_proxy_port,
+                    upstream_proxy_port,
+                )
+            })
             .await
-            .map_err(|e| format!("设置系统代理任务失败: {e}"))?
-    } else {
-        tokio::task::spawn_blocking(move || win_proxy::restore_system_proxy(&data_dir))
-            .await
-            .map_err(|e| format!("恢复系统代理任务失败: {e}"))?
+            .map_err(|e| format!("启动 WinDivert 任务失败: {e}"))?;
+
+            if let Err(err) = res {
+                st.proxy.stop_transparent().await;
+                return Err(err);
+            }
+            Ok(())
+        }
+        CaptureMode::SystemProxy => {
+            st.windivert.stop();
+            st.proxy.stop_transparent().await;
+            if !saved.network.manage_system_proxy {
+                return Ok(());
+            }
+            let data_dir = st.data_dir.clone();
+            let host = saved.network.proxy_host.clone();
+            let port = saved.network.proxy_port;
+            tokio::task::spawn_blocking(move || win_proxy::enable_system_proxy(&data_dir, &host, port))
+                .await
+                .map_err(|e| format!("设置系统代理任务失败: {e}"))?
+        }
     }
+}
+
+pub async fn update_due_filters_shared(
+    st: &AppState,
+    app: Option<&AppHandle>,
+    force_all: bool,
+) -> Result<usize, String> {
+    if st
+        .filters_updating
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(0);
+    }
+
+    let result = async {
+        let mut cfg = st.snapshot_settings();
+        let hours = cfg.general.auto_update_filters_hours;
+        if !force_all && hours == 0 {
+            return Ok(0usize);
+        }
+        let proxy_url = active_internal_proxy_url(&cfg);
+        let now = Utc::now();
+        let mut updated_count = 0usize;
+
+        for sub in cfg.ad_blocker.subscriptions.iter_mut() {
+            if !sub.enabled || sub.builtin || sub.url.starts_with("builtin://") {
+                continue;
+            }
+            let is_due = if force_all {
+                true
+            } else {
+                match sub.last_updated.as_deref() {
+                    None => true,
+                    Some("内置") => false,
+                    Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
+                        .map(|dt| (now - dt.with_timezone(&Utc)) >= chrono::Duration::hours(hours as i64))
+                        .unwrap_or(true),
+                }
+            };
+            if !is_due {
+                continue;
+            }
+            if download_subscription(sub, &st.data_dir, proxy_url.as_deref())
+                .await
+                .is_ok()
+            {
+                updated_count += 1;
+            }
+        }
+
+        if force_all || updated_count > 0 {
+            let st_save = st.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = st_save.save_light(cfg, false);
+                st_save.force_reload_adblock();
+            })
+            .await
+            .map_err(|e| format!("重载规则失败: {e}"))?;
+            if let Some(h) = app {
+                let _ = h.emit("filters-updated", true);
+            }
+        }
+        Ok(updated_count)
+    }
+    .await;
+
+    st.filters_updating.store(false, Ordering::SeqCst);
+    result
 }
 
 pub async fn toggle_protection_shared(
@@ -132,7 +273,7 @@ pub async fn toggle_protection_shared(
         st.dns.start_listener(saved.dns.listen_port).await;
     }
 
-    if let Err(err) = sync_system_proxy_for_settings(st, &saved).await {
+    if let Err(err) = apply_capture_mode_for_settings(st, &saved).await {
         if enabled {
             let mut rollback = saved;
             rollback.protection_enabled = false;
@@ -183,13 +324,21 @@ pub fn set_window_theme(app: AppHandle, theme: String) {
 }
 
 #[tauri::command]
-pub fn emergency_reset_proxy(
+pub fn mark_frontend_ready(state: State<'_, AppState>) {
+    state.mark_frontend_ready();
+}
+
+#[tauri::command]
+pub async fn emergency_reset_proxy(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DashboardSnapshot, String> {
+    state.windivert.stop();
+    state.proxy.stop_transparent().await;
     win_proxy::force_reset_system_proxy(&state.data_dir)?;
     let mut cfg = state.snapshot_settings();
     cfg.protection_enabled = false;
+    cfg.network.capture_mode = CaptureMode::SystemProxy;
     let saved = state.save_and_sync(cfg)?;
     crate::update_tray_visual(&app, saved.protection_enabled);
     Ok(get_dashboard_state(state))
@@ -279,21 +428,11 @@ pub async fn update_single_filter(
 }
 
 #[tauri::command]
-pub async fn update_all_filters(state: State<'_, AppState>) -> Result<DashboardSnapshot, String> {
-    let mut cfg = state.snapshot_settings();
-    let proxy_url = active_internal_proxy_url(&cfg);
-    for sub in cfg.ad_blocker.subscriptions.iter_mut() {
-        if sub.enabled && !sub.builtin {
-            let _ = download_subscription(sub, &state.data_dir, proxy_url.as_deref()).await;
-        }
-    }
-    let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
-        let _ = st.save_light(cfg, false);
-        st.force_reload_adblock();
-    })
-    .await
-    .map_err(|e| format!("重载规则失败: {e}"))?;
+pub async fn update_all_filters(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DashboardSnapshot, String> {
+    update_due_filters_shared(state.inner(), Some(&app), true).await?;
     Ok(get_dashboard_state(state))
 }
 
@@ -462,9 +601,161 @@ pub fn add_custom_dns_server(
     }
     item.custom = true;
     cfg.dns.selected_server_id = item.id.clone();
-    cfg.dns.servers.push(item);
+    if let Some(pos) = cfg.dns.servers.iter().position(|s| s.id == item.id) {
+        cfg.dns.servers[pos] = item;
+    } else {
+        cfg.dns.servers.push(item);
+    }
     state.save_and_sync(cfg)?;
     Ok(get_dashboard_state(state))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyHomeImportResult {
+    pub dashboard: DashboardSnapshot,
+    pub synced_config: bool,
+    pub sync_summary: Option<PortableConfigImportSummary>,
+    pub sync_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableConfigImportResult {
+    pub dashboard: DashboardSnapshot,
+    pub summary: PortableConfigImportSummary,
+}
+
+#[tauri::command]
+pub async fn probe_adgod_home(
+    address: String,
+    api_token: Option<String>,
+    allow_insecure_tls: bool,
+) -> Result<AdGodHomeProbeResult, String> {
+    run_probe_adgod_home(&address, api_token.as_deref(), allow_insecure_tls).await
+}
+
+#[tauri::command]
+pub fn get_pending_home_import(state: State<'_, AppState>) -> Option<String> {
+    state.get_pending_home_import()
+}
+
+#[tauri::command]
+pub fn clear_pending_home_import(state: State<'_, AppState>) {
+    state.clear_pending_home_import();
+}
+
+#[tauri::command]
+pub fn parse_home_import_payload(raw: String) -> Result<HomeImportProfile, String> {
+    run_parse_home_import_payload(&raw)
+}
+
+#[tauri::command]
+pub async fn apply_home_import_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ApplyHomeImportRequest,
+) -> Result<ApplyHomeImportResult, String> {
+    let preset = build_adgod_home_preset(&request)?;
+    let mut synced_config = false;
+    let mut fetched_portable = None;
+    let mut sync_error = None;
+
+    if request.sync_config {
+        if let Some(api_url) = request
+            .api_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match fetch_home_portable_config_v1(
+                api_url,
+                request.api_token.as_deref(),
+                request.allow_insecure_tls,
+            )
+            .await
+            {
+                Ok(portable) => {
+                    fetched_portable = Some(portable);
+                }
+                Err(err) => {
+                    sync_error = Some(err);
+                }
+            }
+        } else {
+            sync_error = Some("缺少 API 地址，已跳过过滤规则同步".into());
+        }
+    }
+
+    let mut cfg = state.snapshot_settings();
+    if let Some(pos) = cfg
+        .dns
+        .servers
+        .iter()
+        .position(|s| s.id == ADGOD_HOME_PRESET_ID)
+    {
+        cfg.dns.servers[pos] = preset;
+    } else {
+        cfg.dns.servers.push(preset);
+    }
+    cfg.dns.selected_server_id = ADGOD_HOME_PRESET_ID.to_string();
+    cfg.dns.enabled = true;
+
+    let mut sync_summary = None;
+    if let Some(ref portable) = fetched_portable {
+        let summary =
+            apply_portable_config_v1(&mut cfg, portable, PortableImportOptions::for_home_sync());
+        synced_config = true;
+        sync_summary = Some(summary);
+    }
+
+    let st_save = state.inner().clone();
+    let saved = tokio::task::spawn_blocking(move || st_save.save_and_sync(cfg))
+        .await
+        .map_err(|e| format!("保存 Home 配置任务失败: {e}"))??;
+
+    state.dns.start_listener(saved.dns.listen_port).await;
+    state.clear_pending_home_import();
+    let _ = app.emit("settings-synced", true);
+
+    Ok(ApplyHomeImportResult {
+        dashboard: get_dashboard_state(state),
+        synced_config,
+        sync_summary,
+        sync_error,
+    })
+}
+
+#[tauri::command]
+pub fn export_portable_config_v1(
+    state: State<'_, AppState>,
+    target_path: String,
+) -> Result<String, String> {
+    let cfg = state.snapshot_settings();
+    let portable = build_portable_config_v1(&cfg);
+    let pretty = serde_json::to_string_pretty(&portable).map_err(|e| e.to_string())?;
+    fs::write(&target_path, pretty).map_err(|e| format!("导出跨端配置失败: {e}"))?;
+    Ok(target_path)
+}
+
+#[tauri::command]
+pub async fn import_portable_config_v1(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw_json: String,
+) -> Result<PortableConfigImportResult, String> {
+    let parsed = parse_portable_config_v1(&raw_json)?;
+    let mut cfg = state.snapshot_settings();
+    let summary = apply_portable_config_v1(&mut cfg, &parsed, PortableImportOptions::full_merge());
+    let st_save = state.inner().clone();
+    tokio::task::spawn_blocking(move || st_save.save_and_sync(cfg))
+        .await
+        .map_err(|e| format!("导入跨端配置任务失败: {e}"))??;
+    let _ = app.emit("settings-synced", true);
+    Ok(PortableConfigImportResult {
+        dashboard: get_dashboard_state(state),
+        summary,
+    })
 }
 
 #[tauri::command]
@@ -557,13 +848,6 @@ pub async fn update_network_settings(
             .proxy
             .ensure_started(saved.network.proxy_host.clone(), saved.network.proxy_port)
             .await?;
-        if saved.protection_enabled && saved.network.manage_system_proxy {
-            win_proxy::enable_system_proxy(
-                &state.data_dir,
-                &saved.network.proxy_host,
-                saved.network.proxy_port,
-            )?;
-        }
     }
     if prev.bridge_port != saved.network.bridge_port {
         state
@@ -571,7 +855,132 @@ pub async fn update_network_settings(
             .ensure_started(saved.network.bridge_port, state.inner().clone(), Some(app))
             .await?;
     }
+    let capture_changed = prev.capture_mode != saved.network.capture_mode
+        || prev.windivert_block_quic != saved.network.windivert_block_quic
+        || prev.windivert_redirect_tcp != saved.network.windivert_redirect_tcp
+        || prev.transparent_http_port != saved.network.transparent_http_port
+        || prev.transparent_https_port != saved.network.transparent_https_port
+        || prev.proxy_port != saved.network.proxy_port
+        || prev.proxy_host != saved.network.proxy_host;
+    if saved.protection_enabled && capture_changed {
+        apply_capture_mode_for_settings(state.inner(), &saved).await?;
+    }
+    if saved.general.autostart
+        && saved.network.capture_mode == CaptureMode::WinDivert
+        && win_dns::is_elevated()
+    {
+        let _ = tokio::task::spawn_blocking(|| {
+            crate::system::win_autostart::sync_autostart_if_elevated(true, true);
+        })
+        .await;
+    }
     Ok(get_dashboard_state(state))
+}
+
+#[tauri::command]
+pub async fn configure_autostart(
+    state: State<'_, AppState>,
+    enabled: bool,
+    elevated: bool,
+) -> Result<DashboardSnapshot, String> {
+    let status = tokio::task::spawn_blocking(move || {
+        crate::system::win_autostart::set_autostart(enabled, elevated)
+    })
+    .await
+    .map_err(|e| format!("配置开机启动失败: {e}"))??;
+    let mut cfg = state.snapshot_settings();
+    cfg.general.autostart = status.enabled;
+    let st_save = state.inner().clone();
+    let _ = tokio::task::spawn_blocking(move || st_save.save_light(cfg, false)).await;
+    Ok(get_dashboard_state(state))
+}
+
+#[tauri::command]
+pub async fn download_windivert_driver(
+    state: State<'_, AppState>,
+) -> Result<WinDivertStatus, String> {
+    let cfg = state.snapshot_settings();
+    let proxy_url = active_internal_proxy_url(&cfg);
+    let mut bytes_opt: Option<Vec<u8>> = None;
+    let mut last_err = String::new();
+
+    for use_proxy in [proxy_url.as_deref(), None] {
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(60))
+            .user_agent("AdGod/1.0");
+        if let Some(p) = use_proxy {
+            if let Ok(pr) = reqwest::Proxy::all(p) {
+                builder = builder.proxy(pr);
+            } else {
+                continue;
+            }
+        } else {
+            builder = builder.no_proxy();
+        }
+        let Ok(client) = builder.build() else { continue };
+        match client.get(WINDIVERT_RELEASE_ZIP_URL).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(b) if b.len() > 50_000 => {
+                    bytes_opt = Some(b.to_vec());
+                    break;
+                }
+                Ok(_) => last_err = "下载内容不完整".into(),
+                Err(e) => last_err = e.to_string(),
+            },
+            Ok(resp) => last_err = format!("HTTP {}", resp.status()),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+
+    let zip_bytes = bytes_opt.ok_or_else(|| format!("下载 WinDivert 官方驱动失败: {last_err}"))?;
+    let dest = state.data_dir.join("bin");
+    tokio::task::spawn_blocking(move || extract_windivert_zip_to(&zip_bytes, &dest))
+        .await
+        .map_err(|e| format!("解压任务失败: {e}"))??;
+    Ok(state.windivert.status(&state.data_dir))
+}
+
+#[tauri::command]
+pub fn relaunch_as_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败: {e}"))?;
+        let exe_w: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let _ = win_proxy::restore_system_proxy(&state.data_dir);
+        state.windivert.stop();
+
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("runas"),
+                PCWSTR(exe_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err("未获得管理员权限或用户取消了 UAC 提示".into());
+        }
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, state);
+        Err("仅支持 Windows 平台".into())
+    }
 }
 
 #[tauri::command]
@@ -756,7 +1165,7 @@ pub fn clear_statistics(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn update_outbound_proxy(
+pub async fn update_outbound_proxy(
     state: State<'_, AppState>,
     mut outbound_proxy: OutboundProxySettings,
 ) -> Result<DashboardSnapshot, String> {
@@ -773,7 +1182,14 @@ pub fn update_outbound_proxy(
     }
     outbound_proxy.auto_detected_proxy = cfg.outbound_proxy.auto_detected_proxy.clone();
     cfg.outbound_proxy = outbound_proxy;
-    state.save_and_sync(cfg)?;
+    let saved = state.save_and_sync(cfg)?;
+    if saved.protection_enabled
+        && saved.network.capture_mode == CaptureMode::WinDivert
+        && crate::proxy::outbound::resolve_loopback_upstream_port(&saved)
+            != state.windivert.current_intercepted_proxy_port()
+    {
+        let _ = apply_capture_mode_for_settings(state.inner(), &saved).await;
+    }
     Ok(get_dashboard_state(state))
 }
 
@@ -787,7 +1203,14 @@ pub async fn detect_local_proxy(state: State<'_, AppState>) -> Result<Option<Str
     )
     .await;
     cfg.outbound_proxy.auto_detected_proxy = resolved.clone();
-    state.save_and_sync(cfg)?;
+    let saved = state.save_and_sync(cfg)?;
+    if saved.protection_enabled
+        && saved.network.capture_mode == CaptureMode::WinDivert
+        && crate::proxy::outbound::resolve_loopback_upstream_port(&saved)
+            != state.windivert.current_intercepted_proxy_port()
+    {
+        let _ = apply_capture_mode_for_settings(state.inner(), &saved).await;
+    }
     Ok(resolved)
 }
 
@@ -823,6 +1246,202 @@ pub fn open_local_path(path: String, select_file: bool) -> Result<(), String> {
         let _ = select_file;
         Err("当前系统暂不支持直接打开路径".into())
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavBackupResult {
+    pub file_name: String,
+    pub encrypted: bool,
+    pub size_bytes: usize,
+    pub deleted_old_count: usize,
+    pub uploaded_at: String,
+    pub retention_warning: Option<String>,
+    pub dashboard: DashboardSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavRestoreResult {
+    pub file_name: String,
+    pub source_app: String,
+    pub encrypted: bool,
+    pub summary: PortableConfigImportSummary,
+    pub desktop_section_applied: bool,
+    pub dashboard: DashboardSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavDeleteResult {
+    pub file_name: String,
+    pub deleted: bool,
+}
+
+struct AtomicFlagGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+pub async fn run_webdav_backup_shared(
+    st: &AppState,
+    app: Option<&AppHandle>,
+) -> Result<webdav::BackupUploadOutcome, String> {
+    if st
+        .webdav_backing_up
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("WEBDAV_BACKUP_BUSY: 正在执行 WebDAV 备份，请稍候".into());
+    }
+    let _guard = AtomicFlagGuard(st.webdav_backing_up.clone());
+
+    let snapshot = st.snapshot_settings();
+    let dav_cfg = snapshot.webdav.clone();
+    let result = webdav::upload_backup(&snapshot, &dav_cfg).await;
+
+    let mut latest = st.snapshot_settings();
+    match &result {
+        Ok(outcome) => {
+            latest.webdav.last_backup_at = Some(outcome.uploaded_at.clone());
+            latest.webdav.last_backup_status = Some("ok".to_string());
+            latest.webdav.last_backup_error = outcome.retention_warning.clone();
+        }
+        Err(err) => {
+            latest.webdav.last_backup_status = Some("error".to_string());
+            latest.webdav.last_backup_error = Some(webdav::redact_secret(err, &dav_cfg));
+        }
+    }
+    let st_save = st.clone();
+    let _ = tokio::task::spawn_blocking(move || st_save.save_light(latest, false)).await;
+    if let Some(h) = app {
+        let _ = h.emit("settings-synced", true);
+    }
+    result.map_err(|e| webdav::redact_secret(&e, &dav_cfg))
+}
+
+#[tauri::command]
+pub fn update_webdav_settings(
+    state: State<'_, AppState>,
+    webdav: WebDavSettings,
+) -> Result<DashboardSnapshot, String> {
+    let mut validated = webdav::validate_webdav_settings(&webdav, false)?;
+    let mut cfg = state.snapshot_settings();
+    // Preserve backend-managed backup telemetry fields when saving form config
+    validated.last_backup_at = cfg.webdav.last_backup_at.clone();
+    validated.last_backup_status = cfg.webdav.last_backup_status.clone();
+    validated.last_backup_error = cfg.webdav.last_backup_error.clone();
+    cfg.webdav = validated;
+    state.save_light(cfg, false)?;
+    Ok(get_dashboard_state(state))
+}
+
+#[tauri::command]
+pub async fn test_webdav_connection(
+    state: State<'_, AppState>,
+    webdav_cfg: Option<WebDavSettings>,
+) -> Result<webdav::WebDavTestResponse, String> {
+    let snapshot = state.snapshot_settings();
+    let target = webdav_cfg.unwrap_or_else(|| snapshot.webdav.clone());
+    let proxy_url = active_internal_proxy_url(&snapshot);
+    webdav::test_connection(&target, proxy_url.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn webdav_backup_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WebDavBackupResult, String> {
+    let outcome = run_webdav_backup_shared(state.inner(), Some(&app)).await?;
+    Ok(WebDavBackupResult {
+        file_name: outcome.file_name,
+        encrypted: outcome.encrypted,
+        size_bytes: outcome.size_bytes,
+        deleted_old_count: outcome.deleted_old_count,
+        uploaded_at: outcome.uploaded_at,
+        retention_warning: outcome.retention_warning,
+        dashboard: get_dashboard_state(state),
+    })
+}
+
+#[tauri::command]
+pub async fn webdav_list_backups(
+    state: State<'_, AppState>,
+) -> Result<Vec<webdav::WebDavBackupEntry>, String> {
+    let snapshot = state.snapshot_settings();
+    let proxy_url = active_internal_proxy_url(&snapshot);
+    webdav::list_remote_backups(&snapshot.webdav, proxy_url.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn webdav_restore_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_name: String,
+    decryption_password: Option<String>,
+) -> Result<WebDavRestoreResult, String> {
+    let mut cfg = state.snapshot_settings();
+    let prev_dns_enabled = cfg.dns.enabled;
+    let dav_cfg = cfg.webdav.clone();
+    let proxy_url = active_internal_proxy_url(&cfg);
+
+    let outcome = webdav::download_and_apply_backup(
+        &mut cfg,
+        &dav_cfg,
+        proxy_url.as_deref(),
+        &file_name,
+        decryption_password.as_deref(),
+    )
+    .await?;
+
+    let st_save = state.inner().clone();
+    let saved = tokio::task::spawn_blocking(move || st_save.save_and_sync(cfg))
+        .await
+        .map_err(|e| format!("保存恢复配置任务失败: {e}"))??;
+
+    if prev_dns_enabled != saved.dns.enabled {
+        if saved.dns.enabled {
+            state.dns.start_listener(saved.dns.listen_port).await;
+        } else {
+            state.dns.stop_listener();
+        }
+    }
+    let theme_str = match saved.general.theme {
+        crate::config::models::ThemeMode::Dark => "dark",
+        crate::config::models::ThemeMode::Light => "light",
+        crate::config::models::ThemeMode::System => "system",
+    };
+    if let Some(win) = app.get_webview_window("main") {
+        win_window::update_window_theme(&win, theme_str);
+    }
+    let _ = app.emit("settings-synced", true);
+
+    Ok(WebDavRestoreResult {
+        file_name: outcome.file_name,
+        source_app: outcome.source_app,
+        encrypted: outcome.encrypted,
+        summary: outcome.summary,
+        desktop_section_applied: outcome.desktop_section_applied,
+        dashboard: get_dashboard_state(state),
+    })
+}
+
+#[tauri::command]
+pub async fn webdav_delete_backup(
+    state: State<'_, AppState>,
+    file_name: String,
+) -> Result<WebDavDeleteResult, String> {
+    let snapshot = state.snapshot_settings();
+    let proxy_url = active_internal_proxy_url(&snapshot);
+    let deleted_name =
+        webdav::delete_remote_backup(&snapshot.webdav, proxy_url.as_deref(), &file_name).await?;
+    Ok(WebDavDeleteResult {
+        file_name: deleted_name,
+        deleted: true,
+    })
 }
 
 #[tauri::command]

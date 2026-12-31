@@ -13,6 +13,7 @@ import { useDialogLightDismiss } from "../utils/dialog";
 interface AdBlockerPageProps {
   dict: Dict;
   adBlocker: AdBlockerSettings;
+  autoUpdateHours: number;
   onSetEnabled: (enabled: boolean) => void;
   onToggleSub: (id: string, enabled: boolean) => void;
   onAddSub: (name: string, url: string, category: FilterCategory) => Promise<void>;
@@ -30,6 +31,7 @@ type AdTab = "subscriptions" | "userRules" | "allowlist";
 export function AdBlockerPage({
   dict,
   adBlocker,
+  autoUpdateHours,
   onSetEnabled,
   onToggleSub,
   onAddSub,
@@ -164,6 +166,12 @@ export function AdBlockerPage({
               <Plus size={14} />
               {dict.adBlocker.addSubscription}
             </button>
+            <div className="spacer" />
+            <span className="badge badge-allowed" style={{ fontSize: 11.5 }}>
+              {autoUpdateHours > 0
+                ? dict.adBlocker.autoUpdateBadge.replace("{h}", String(autoUpdateHours))
+                : dict.adBlocker.autoUpdateOff}
+            </span>
           </div>
 
           <div className="stack-sm">

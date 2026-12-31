@@ -323,3 +323,6 @@ pan.huang1111.cn##[class*="cloudreve-ad-region"]
 pan.huang1111.cn##script[data-cloudreve-ad-script]
 pan.huang1111.cn##script[data-zone]
 pan.huang1111.cn##meta#cloudreve-vignette-original
+pan.huang1111.cn$$script[data-cloudreve-ad-script]
+pan.huang1111.cn$$script[data-zone]
+pan.huang1111.cn$$meta[id="cloudreve-vignette-original"]

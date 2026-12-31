@@ -1,8 +1,8 @@
 # Firefox Add-ons (AMO) Listing — AdGod AdBlocker
 
-- **Add-on ID:** `adgod-adblocker@adgod.app`
-- **Minimum Firefox Version:** `140.0` (supports built-in `data_collection_permissions`)
-- **Version:** `1.0.0`
+- **Add-on ID:** `adgod-adblocker-fb27136a@adgod.app`
+- **Minimum Firefox Version:** `142.0` (supports built-in `data_collection_permissions` on Desktop & Android)
+- **Version:** `1.0.1`
 - **Data Collection Declaration:** `required: ["none"]` (no browsing data or telemetry is collected or transmitted outside the browser)
 
 ## Key Firefox MV3 Adaptations

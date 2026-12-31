@@ -26,6 +26,7 @@ import {
   formatNumber,
   type DesktopBridgeState,
   type DesktopIntegrationMode,
+  type DesktopStatisticsBundle,
   type ExtensionSettings,
   type ExtensionStats,
   type Language,
@@ -73,6 +74,12 @@ export function OptionsApp() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [usAvailable, setUsAvailable] = useState(false);
   const [hasHostPerm, setHasHostPerm] = useState(true);
+  const [statsSource, setStatsSource] = useState<"desktop" | "local">("local");
+  const [statsRange, setStatsRange] = useState<"24h" | "7d" | "30d" | "all">("24h");
+  const [desktopStats, setDesktopStats] = useState<DesktopStatisticsBundle | null>(null);
+  const [desktopStatsLoading, setDesktopStatsLoading] = useState(false);
+  const [desktopStatsErr, setDesktopStatsErr] = useState<string | null>(null);
+  const statsSourceInitRef = useRef(false);
 
   const [newRule, setNewRule] = useState("");
   const [bulkMode, setBulkMode] = useState(false);
@@ -120,12 +127,43 @@ export function OptionsApp() {
       setStats(res.stats);
       setDesktopState(res.desktopState ?? null);
       setUsAvailable(Boolean(res.userScriptsAvailable));
+      if (!statsSourceInitRef.current) {
+        statsSourceInitRef.current = true;
+        if (res.settings?.desktop?.mode === "auto" && res.desktopState?.connected) {
+          setStatsSource("desktop");
+        }
+      }
+    }
+  };
+
+  const loadDesktopStats = async (range: "24h" | "7d" | "30d" | "all") => {
+    setDesktopStatsLoading(true);
+    setDesktopStatsErr(null);
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "GET_DESKTOP_STATS", range });
+      if (res?.ok && res.bundle) {
+        setDesktopStats(res.bundle as DesktopStatisticsBundle);
+      } else {
+        setDesktopStats(null);
+        setDesktopStatsErr(res?.error ?? "offline");
+      }
+    } catch {
+      setDesktopStats(null);
+      setDesktopStatsErr("offline");
+    } finally {
+      setDesktopStatsLoading(false);
     }
   };
 
   useEffect(() => {
     void reload();
   }, []);
+
+  useEffect(() => {
+    if (tab === "stats" && statsSource === "desktop") {
+      void loadDesktopStats(statsRange);
+    }
+  }, [tab, statsSource, statsRange]);
 
   useEffect(() => {
     const d = wizardRef.current;
@@ -242,6 +280,12 @@ export function OptionsApp() {
     }
   };
 
+  const isIntegratedGlobal =
+    settings.desktop.mode === "auto" && Boolean(desktopState?.connected);
+  const effectiveGlobalOn = isIntegratedGlobal
+    ? Boolean(desktopState?.protectionEnabled)
+    : settings.protectionEnabled;
+
   return (
     <div className="options-shell">
       <aside className="options-sidebar">
@@ -249,7 +293,7 @@ export function OptionsApp() {
           <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
             <path
               d="M16 3L5 7.5V15.5C5 22.6 9.7 27.7 16 29C22.3 27.7 27 22.6 27 15.5V7.5L16 3Z"
-              fill={settings.protectionEnabled ? "#67B279" : "#8A8F98"}
+              fill={effectiveGlobalOn ? "#67B279" : "#8A8F98"}
             />
             <path
               d="M11 16L14.5 19.5L21.5 12.5"
@@ -280,11 +324,20 @@ export function OptionsApp() {
         <div className="spacer" />
         <div className="card-row" style={{ padding: "10px 12px" }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>
-            {settings.protectionEnabled ? dict.protected : dict.paused}
+            {effectiveGlobalOn ? dict.protected : dict.paused}
           </span>
           <Toggle
-            checked={settings.protectionEnabled}
-            onChange={(v) => commit({ ...settings, protectionEnabled: v })}
+            checked={effectiveGlobalOn}
+            onChange={async (v) => {
+              const res = await chrome.runtime.sendMessage({
+                type: "TOGGLE_GLOBAL",
+                enabled: v,
+              });
+              if (res?.ok) {
+                setSettings(res.settings);
+                if (res.desktopState) setDesktopState(res.desktopState);
+              }
+            }}
             label={dict.protected}
           />
         </div>
@@ -1209,97 +1262,311 @@ export function OptionsApp() {
           </div>
         )}
 
-        {tab === "stats" && (
-          <div>
-            <div className="row" style={{ marginBottom: 14 }}>
-              <h1 style={{ margin: 0, fontSize: 22 }}>{dict.stats.title}</h1>
-              <div className="spacer" />
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                onClick={() => setClearOpen(true)}
-              >
-                <Trash2 size={14} />
-                {dict.stats.clear}
-              </button>
+        {tab === "stats" && (() => {
+          const isIntegrated =
+            settings.desktop.mode === "auto" && Boolean(desktopState?.connected);
+          const dOv = desktopStats?.overview;
+          const dAds = dOv?.adsBlocked ?? 0;
+          const dTrackers = dOv?.trackersBlocked ?? 0;
+          const dDnsThreats = (dOv?.dnsBlocked ?? 0) + (dOv?.threatsBlocked ?? 0);
+          const dTotalBlocked = dAds + dTrackers + dDnsThreats;
+          const dTotalReq = dOv?.totalRequests ?? 0;
+          const dRate =
+            dTotalReq > 0 ? Math.min(100, Math.round((dTotalBlocked / dTotalReq) * 100)) : 0;
+
+          return (
+            <div>
+              <div className="row" style={{ marginBottom: 14, flexWrap: "wrap", gap: 8 }}>
+                <h1 style={{ margin: 0, fontSize: 22 }}>{dict.stats.title}</h1>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={statsSource === "desktop" ? "active" : ""}
+                    onClick={() => setStatsSource("desktop")}
+                  >
+                    {dict.stats.sourceDesktop}
+                  </button>
+                  <button
+                    type="button"
+                    className={statsSource === "local" ? "active" : ""}
+                    onClick={() => setStatsSource("local")}
+                  >
+                    {dict.stats.sourceLocal}
+                  </button>
+                </div>
+                {statsSource === "desktop" && (
+                  <div className="segmented">
+                    {(["24h", "7d", "30d", "all"] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        className={statsRange === r ? "active" : ""}
+                        onClick={() => setStatsRange(r)}
+                      >
+                        {dict.stats.ranges[r]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="spacer" />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={desktopStatsLoading}
+                  onClick={() => {
+                    if (statsSource === "desktop") {
+                      void loadDesktopStats(statsRange);
+                    } else {
+                      void reload();
+                    }
+                  }}
+                >
+                  <RefreshCw size={14} />
+                  {dict.stats.refresh}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={() => setClearOpen(true)}
+                >
+                  <Trash2 size={14} />
+                  {dict.stats.clear}
+                </button>
+              </div>
+
+              {statsSource === "desktop" ? (
+                desktopStatsErr ? (
+                  <div className="card" style={{ color: "var(--text-muted)" }}>
+                    {dict.stats.desktopOfflineHint}
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(4, 1fr)",
+                        gap: 10,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <div className="card">
+                        <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {dict.stats.ads}
+                        </div>
+                        <div
+                          className="mono"
+                          style={{ fontSize: 22, fontWeight: 700, color: "var(--danger)" }}
+                        >
+                          {formatNumber(dAds)}
+                        </div>
+                      </div>
+                      <div className="card">
+                        <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {dict.stats.trackers}
+                        </div>
+                        <div
+                          className="mono"
+                          style={{ fontSize: 22, fontWeight: 700, color: "var(--warning)" }}
+                        >
+                          {formatNumber(dTrackers)}
+                        </div>
+                      </div>
+                      <div className="card">
+                        <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {dict.stats.dnsThreats}
+                        </div>
+                        <div
+                          className="mono"
+                          style={{ fontSize: 22, fontWeight: 700, color: "var(--accent)" }}
+                        >
+                          {formatNumber(dDnsThreats)}
+                        </div>
+                      </div>
+                      <div className="card">
+                        <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {dict.stats.totalRequests}
+                        </div>
+                        <div className="mono" style={{ fontSize: 22, fontWeight: 700 }}>
+                          {formatNumber(dTotalReq)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-muted)",
+                        marginBottom: 14,
+                      }}
+                    >
+                      {dict.stats.totalBlockedShort}: {formatNumber(dTotalBlocked)} ({dRate}%) ·{" "}
+                      {dict.dataSaved}: {formatBytes(dOv?.bytesSaved ?? 0)}
+                    </div>
+
+                    {!desktopStats || dTotalReq === 0 ? (
+                      <div className="card" style={{ color: "var(--text-muted)" }}>
+                        {desktopStatsLoading ? "Loading..." : dict.stats.noData}
+                      </div>
+                    ) : (
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                        <div className="table-wrap">
+                          <table className="tbl">
+                            <thead>
+                              <tr>
+                                <th>{dict.stats.companies}</th>
+                                <th>{dict.stats.requestsCol}</th>
+                                <th>{dict.stats.blockedCol}</th>
+                                <th>{dict.stats.savedCol}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {desktopStats.companies.map((c) => (
+                                <tr key={c.company}>
+                                  <td style={{ fontWeight: 600 }}>{c.company}</td>
+                                  <td className="mono">{formatNumber(c.totalRequests)}</td>
+                                  <td className="mono" style={{ color: "var(--danger)" }}>
+                                    {formatNumber(c.blockedRequests)}
+                                  </td>
+                                  <td className="mono">{formatBytes(c.bytesSaved)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div className="table-wrap">
+                          <table className="tbl">
+                            <thead>
+                              <tr>
+                                <th>{dict.stats.domains}</th>
+                                <th>{dict.stats.requestsCol}</th>
+                                <th>{dict.stats.blockedCol}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {desktopStats.domains.slice(0, 30).map((d) => (
+                                <tr key={d.domain}>
+                                  <td className="mono truncate" title={d.domain}>
+                                    {d.domain}
+                                  </td>
+                                  <td className="mono">{formatNumber(d.totalRequests)}</td>
+                                  <td className="mono" style={{ color: "var(--danger)" }}>
+                                    {formatNumber(d.blockedRequests)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(4, 1fr)",
+                      gap: 10,
+                      marginBottom: 16,
+                    }}
+                  >
+                    <div className="card">
+                      <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                        {dict.stats.ads}
+                      </div>
+                      <div
+                        className="mono"
+                        style={{ fontSize: 22, fontWeight: 700, color: "var(--accent)" }}
+                      >
+                        {formatNumber(stats.adsBlocked)}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                        {dict.stats.trackers}
+                      </div>
+                      <div
+                        className="mono"
+                        style={{ fontSize: 22, fontWeight: 700, color: "var(--info)" }}
+                      >
+                        {formatNumber(stats.trackersBlocked)}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                        {dict.stats.threats}
+                      </div>
+                      <div
+                        className="mono"
+                        style={{ fontSize: 22, fontWeight: 700, color: "var(--danger)" }}
+                      >
+                        {formatNumber(stats.threatsBlocked)}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                        {dict.dataSaved}
+                      </div>
+                      <div className="mono" style={{ fontSize: 22, fontWeight: 700 }}>
+                        {formatBytes(stats.bytesSaved)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {stats.totalBlocked === 0 ? (
+                    <div className="card" style={{ color: "var(--text-muted)" }}>
+                      {isIntegrated ? dict.stats.noDataIntegrated : dict.stats.noData}
+                    </div>
+                  ) : (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                      <div className="table-wrap">
+                        <table className="tbl">
+                          <thead>
+                            <tr>
+                              <th>{dict.stats.companies}</th>
+                              <th>{dict.stats.blockedCol}</th>
+                              <th>{dict.stats.savedCol}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {companies.map((c) => (
+                              <tr key={c.company}>
+                                <td style={{ fontWeight: 600 }}>{c.company}</td>
+                                <td className="mono">{c.blocked}</td>
+                                <td className="mono">{formatBytes(c.bytesSaved)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="table-wrap">
+                        <table className="tbl">
+                          <thead>
+                            <tr>
+                              <th>{dict.stats.domains}</th>
+                              <th>{dict.stats.blockedCol}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {domains.map((d) => (
+                              <tr key={d.domain}>
+                                <td className="mono truncate">{d.domain}</td>
+                                <td className="mono">{d.blocked}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10, marginBottom: 16 }}>
-              <div className="card">
-                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{dict.stats.ads}</div>
-                <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: "var(--accent)" }}>
-                  {formatNumber(stats.adsBlocked)}
-                </div>
-              </div>
-              <div className="card">
-                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{dict.stats.trackers}</div>
-                <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: "var(--info)" }}>
-                  {formatNumber(stats.trackersBlocked)}
-                </div>
-              </div>
-              <div className="card">
-                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{dict.stats.threats}</div>
-                <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: "var(--danger)" }}>
-                  {formatNumber(stats.threatsBlocked)}
-                </div>
-              </div>
-              <div className="card">
-                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{dict.dataSaved}</div>
-                <div className="mono" style={{ fontSize: 22, fontWeight: 700 }}>
-                  {formatBytes(stats.bytesSaved)}
-                </div>
-              </div>
-            </div>
-
-            {stats.totalBlocked === 0 ? (
-              <div className="card" style={{ color: "var(--text-muted)" }}>
-                {dict.stats.noData}
-              </div>
-            ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                <div className="table-wrap">
-                  <table className="tbl">
-                    <thead>
-                      <tr>
-                        <th>{dict.stats.companies}</th>
-                        <th>Blocked</th>
-                        <th>Saved</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {companies.map((c) => (
-                        <tr key={c.company}>
-                          <td style={{ fontWeight: 600 }}>{c.company}</td>
-                          <td className="mono">{c.blocked}</td>
-                          <td className="mono">{formatBytes(c.bytesSaved)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="table-wrap">
-                  <table className="tbl">
-                    <thead>
-                      <tr>
-                        <th>{dict.stats.domains}</th>
-                        <th>Blocked</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {domains.map((d) => (
-                        <tr key={d.domain}>
-                          <td className="mono truncate">{d.domain}</td>
-                          <td className="mono">{d.blocked}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+          );
+        })()}
       </main>
 
       <dialog ref={wizardRef} onClose={() => setWizardOpen(false)}>
@@ -1418,19 +1685,26 @@ export function OptionsApp() {
         </div>
         <div className="dialog-body">
           <p style={{ margin: 0, color: "var(--text-secondary)" }}>
-            This clears all accumulated local extension statistics.
+            {statsSource === "desktop"
+              ? dict.stats.clearDesktopConfirm
+              : dict.stats.clearLocalConfirm}
           </p>
         </div>
         <div className="dialog-foot">
           <button type="button" className="btn" onClick={() => setClearOpen(false)}>
-            Cancel
+            {dict.stats.cancel}
           </button>
           <button
             type="button"
             className="btn btn-danger"
             onClick={async () => {
-              await chrome.runtime.sendMessage({ type: "CLEAR_STATS" });
-              await reload();
+              if (statsSource === "desktop") {
+                await chrome.runtime.sendMessage({ type: "CLEAR_DESKTOP_STATS" });
+                await loadDesktopStats(statsRange);
+              } else {
+                await chrome.runtime.sendMessage({ type: "CLEAR_STATS" });
+                await reload();
+              }
               setClearOpen(false);
             }}
           >

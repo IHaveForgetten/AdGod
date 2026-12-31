@@ -1,4 +1,37 @@
+use std::path::{Path, PathBuf};
 use tauri::WebviewWindow;
+
+pub fn resolve_webview_data_dir(data_dir: &Path, is_elevated: bool) -> PathBuf {
+    if is_elevated {
+        data_dir.join("webview2-elevated")
+    } else {
+        data_dir.join("webview2")
+    }
+}
+
+pub fn should_start_hidden(
+    launched_minimized: bool,
+    start_minimized_setting: bool,
+    has_pending_import: bool,
+) -> bool {
+    if has_pending_import {
+        false
+    } else {
+        launched_minimized || start_minimized_setting
+    }
+}
+
+pub fn configure_webview2_user_data_folder(data_dir: &Path, is_elevated: bool) -> PathBuf {
+    let dir = resolve_webview_data_dir(data_dir, is_elevated);
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(target_os = "windows")]
+    {
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir);
+        }
+    }
+    dir
+}
 
 pub fn apply_window_effects(window: &WebviewWindow, dark_mode: Option<bool>) {
     #[cfg(target_os = "windows")]
@@ -68,5 +101,42 @@ pub fn update_window_theme(window: &WebviewWindow, theme: &str) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (window, dark_opt);
+    }
+}
+
+pub fn refresh_window_attributes_on_show(window: &WebviewWindow, dark_mode: Option<bool>) {
+    #[cfg(target_os = "windows")]
+    {
+        apply_dwm_attributes(window, dark_mode);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, dark_mode);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolates_webview_data_dir_by_elevation() {
+        let base = Path::new(r"C:\Users\Alice\AppData\Roaming\AdGod\AdGod\data");
+        let normal = resolve_webview_data_dir(base, false);
+        let elevated = resolve_webview_data_dir(base, true);
+        assert_ne!(normal, elevated);
+        assert!(normal.ends_with("webview2"));
+        assert!(elevated.ends_with("webview2-elevated"));
+    }
+
+    #[test]
+    fn evaluates_start_hidden_rules_correctly() {
+        assert!(!should_start_hidden(false, false, false));
+        assert!(should_start_hidden(true, false, false));
+        assert!(should_start_hidden(false, true, false));
+        assert!(should_start_hidden(true, true, false));
+        // Pending deep-link import must always surface the window
+        assert!(!should_start_hidden(true, true, true));
+        assert!(!should_start_hidden(true, false, true));
     }
 }

@@ -27,6 +27,11 @@ export function useTheme(initial: ThemeMode = "system") {
     if (meta) {
       meta.setAttribute("content", content);
     }
+    if (theme === "system") {
+      document.documentElement.removeAttribute("data-color-scheme");
+    } else {
+      document.documentElement.setAttribute("data-color-scheme", theme);
+    }
     try {
       if (theme === "system") {
         localStorage.removeItem(STORAGE_KEY);

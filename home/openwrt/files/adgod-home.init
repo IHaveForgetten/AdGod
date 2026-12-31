@@ -1,0 +1,41 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=05
+USE_PROCD=1
+
+PROG=/usr/bin/adgod-home
+PIDFILE=/var/run/adgod-home.pid
+
+start_service() {
+	config_load adgod-home
+
+	local enabled config_file work_dir web_addr
+	config_get_bool enabled main enabled 1
+	[ "$enabled" -eq 1 ] || return 0
+
+	config_get config_file main config "/etc/adgod-home/AdGodHome.yaml"
+	config_get work_dir main work_dir "/var/lib/adgod-home"
+	config_get web_addr main web_addr ""
+
+	mkdir -p "$(dirname "$config_file")" "$work_dir"
+
+	procd_open_instance
+	procd_set_param command "$PROG" --config "$config_file" --work-dir "$work_dir" --pidfile "$PIDFILE"
+	[ -n "$web_addr" ] && procd_append_param command --web-addr "$web_addr"
+	procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-5}
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param file "$config_file"
+	procd_set_param pidfile "$PIDFILE"
+	procd_close_instance
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "adgod-home"
+}

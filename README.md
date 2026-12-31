@@ -6,10 +6,11 @@
 
 ## 核心特性
 
-### 1. 系统级广告拦截与主动 DOM 防护
-- 基于 `adblock-rust` 多线程无锁热重载引擎，兼容 AdGuard / EasyList 过滤语法、用户自定义规则、可视化建规向导与白名单（支持反向白名单模式）。
-- 内置离线基础规则集，并支持订阅第三方过滤列表（启动秒开、后台异步编译规则）。
-- **主动 DOM 防护（`AdGod DOM Shield` / `cosmetic.ts`）**：通过 `MutationObserver` + 内联 `!important` 覆盖（兼容 `HTMLElement` 与 `SVGElement`），有效拦截对抗普通 CSS 规则的动态弹窗、`html > iframe` 全屏插屏、高层级悬浮广告、警示装饰框与 SVG 流光边框（如 Monetag / PropellerAds 与 `pan.huang1111.cn` 定制广告）。
+### 1. 系统级广告拦截、Scriptlets、`$redirect` 空桩与 `$$` HTML 过滤
+- 基于 `adblock-rust` 0.13 多线程无锁热重载引擎，兼容 AdGuard / EasyList 过滤语法、用户自定义规则、可视化建规向导与白名单（支持反向白名单模式）。
+- **内置常用 `$redirect` 空桩与 Scriptlets**：自动将 AdGuard `#%#//scriptlet(...)` / `#@%#//scriptlet(...)` 转为引擎原生注入，并支持 `#$#` CSS 注入、`$$` / `$@$` HTML 服务端节点预过滤（UTF-8 安全扫描，支持 `[tag-content]`/`[wildcard]`/`[min-length]`），兼容反广告拦截与视频站。
+- 内置离线基础规则集，并支持订阅第三方过滤列表（启动秒开、后台异步编译规则，并按周期静默自动更新：关闭 / 6h / 12h / 24h / 48h）。
+- **主动 DOM 防护（`AdGod DOM Shield` / `cosmetic.ts`）**：通过 `MutationObserver` + 内联 `!important` 覆盖（兼容 `HTMLElement` 与 `SVGElement`），支持过程式规则动作（`has-text` / `remove` / `remove-attr` / `remove-class`），有效拦截对抗普通 CSS 规则的动态弹窗、`html > iframe` 全屏插屏、高层级悬浮广告、警示装饰框与 SVG 流光边框。
 
 ### 2. 跟踪保护（隐身模式）
 - 拦截统计与追踪器脚本，自动剥离 URL 追踪参数（`utm_*`、`fbclid`、`gclid`、`spm`、`vd_source` 等）。
@@ -31,15 +32,18 @@
 - TLS 握手失败自动学习并持久化写入 `%APPDATA%\AdGod\pinned_bypass.json`，同一应用连续失败 2 次自动切换透传。
 - 支持一键写入当前用户策略 `ImportEnterpriseRoots` 让 Firefox 自动信任 Windows 根证书（免管理员权限）。
 
-### 6. 代理软件防冲突（自动串联）
+### 6. 代理软件防冲突（自动串联）、流式转发与 WebSocket 透传
 - 专注广告拦截与隐私防护，不内置翻墙节点/订阅或代理内核；与 **Clash / FlClash / v2rayN / Shadowrocket** 等代理软件零冲突共存。
 - 启动及后台每 5 秒只读感知本机运行中的上游代理（覆盖原 Windows 系统代理与常见端口 `7890 / 7897 / 7891 / 10809 / 10808 / 1080 / 1087 / 2080 / 1081`），并校验端口存活状态，开启保护时自动链式转发。
-- 支持手动指定上游代理并测试连通性、自带自回环防护、局域网/私有地址绕过、上游退出时自动回退直连，以及规则更新与海外 DoH 同步走上游代理。
-- `*.chatgpt.com`、`*.openai.com`、`*.claude.ai` 等流式/强 TLS 校验站点自动绕过 MITM 整包缓冲（仍经上游代理转发并保留 DNS 拦截）。
+- **HTTP/2 → HTTP/1.1 同代理自动降级重试**：针对部分站点（如 `gemini.google.com/app`）拒绝 `hyper`/`h2` 请求帧的 `PROTOCOL_ERROR`，自动在**同一上游代理**上回退 HTTP/1.1 重试，不误切直连。
+- **真流式转发与 WebSocket（`ws://` / `wss://`）透传**：非 HTML、SSE 与大文件响应基于有界通道直接分块透传（零整包缓冲），超过 2 MB 的上传自动流式转发；支持 `Upgrade: websocket` 双向隧道透传（含 HTTPS MITM 内部 `wss://`）。
+- 支持可选的 **WinDivert 增强接管模式**（基于官方签名的 `WinDivert 2.2.2`，需管理员权限，在「设置 → 网络与 HTTPS」中切换）：可不改 Windows 系统代理透明反射接管 TCP 80/443，并阻断非代理应用的 UDP 443 (QUIC) 强制 HTTP/3 回落 HTTPS 过滤；自动排除本机进程、局域网与 Clash/FlClash/Mihomo/Xray 等代理内核。
+- `*.chatgpt.com`、`*.openai.com`、`*.claude.ai`、`gemini.google.com` 等流式/AI 站点自动绕过 MITM 整包缓冲（仍经上游代理转发并保留 DNS 拦截）。
 
-### 7. 应用管理、实时过滤日志、统计与用户脚本
+### 7. 首次启动配置引导、应用管理、实时过滤日志、统计与用户脚本
+- **5 步首次启动配置引导**：欢迎与外观偏好（语言/主题/开机自启）→ HTTPS 根证书一键信任（含 Firefox 策略开关）→ 防护强度预设（标准推荐 / 强力净化 / 轻量模式）与 DNS 选择 → 自动检测本机代理防冲突与接管模式选择（系统代理 / WinDivert）→ 配套浏览器扩展快捷安装与总览收尾；随时可跳过，也可在「设置 → 应用设置」中重新运行。
 - 基于 Windows IPHelper 自动识别联网进程，可按应用独立配置流量过滤与 HTTPS 解密。
-- 实时 HTTP/HTTPS/SOCKS5/DNS 过滤日志，支持溯源命中规则与一键屏蔽/放行。
+- 实时 HTTP/HTTPS/WS/WSS/SOCKS5/DNS 过滤日志，点击条目可查看 **概览、完整请求头与响应头**（支持一键复制）、溯源命中规则与一键屏蔽/放行。
 - SQLite 持久化统计（24h / 7d / 30d / 全部），按趋势、公司、应用与域名汇总。
 - 内置 `.user.js` 扩展脚本管理器（支持在线安装、本地导入与代码编辑）。
 - 完整支持浅色 / 深色 / 跟随系统主题、简体中文 / English 界面与系统托盘控制。
@@ -163,7 +167,7 @@ npm run ext:test:firefox
   - `filters\`：下载的第三方过滤规则缓存
   - `stats.db`：SQLite 统计数据库
   - `proxy_backup.json`：启用系统代理前保存的原 Windows 代理快照（退出或崩溃恢复后自动还原并清理）
-  - `bin\mihomo.exe`：可选的托管 Mihomo 内核默认搜索路径
+  - `bin\WinDivert.dll` / `bin\WinDivert64.sys`：官方签名 WinDivert 2.2.2 增强接管驱动（安装包已内置于 `$INSTDIR\bin\`，也支持在设置中一键下载）
 - **异常恢复**：若强杀进程或断电导致 Windows 系统代理未还原，重新启动 AdGod 会自动检测 `proxy_backup.json` 并恢复；也可在 **设置 → 支持与关于** 中点击 **「紧急重置系统代理」** 一键恢复直连。
 
 ---

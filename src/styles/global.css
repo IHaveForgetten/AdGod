@@ -50,7 +50,9 @@ pre,
   flex-direction: column;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
-  transition: width 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: width;
+  contain: layout style;
   overflow: hidden;
 }
 
@@ -67,11 +69,6 @@ pre,
   padding: 0 18px;
 }
 
-.sidebar.collapsed .sidebar-brand {
-  justify-content: center;
-  padding: 0;
-}
-
 .brand-shield-svg {
   width: 24px;
   height: 24px;
@@ -86,6 +83,8 @@ pre,
   letter-spacing: -0.025em;
   color: var(--text-primary);
   white-space: nowrap;
+  opacity: 1;
+  transition: opacity 0.12s ease;
 }
 
 .sidebar-nav {
@@ -94,6 +93,7 @@ pre,
   flex-direction: column;
   padding: 8px 8px;
   gap: 2px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -109,18 +109,13 @@ pre,
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
-  font-family: inherit;
+  font-family: var(--font-sans);
   font-size: 13.5px;
-  font-weight: 500;
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease;
-}
-
-.sidebar.collapsed .nav-item {
-  justify-content: center;
-  padding: 0;
 }
 
 .nav-item:hover {
@@ -131,10 +126,11 @@ pre,
 .nav-item.active {
   background: var(--bg-nav-active);
   color: var(--text-primary);
-  font-weight: 600;
 }
 
 .nav-icon {
+  width: 20px;
+  height: 20px;
   color: var(--accent);
   flex-shrink: 0;
   opacity: 0.88;
@@ -148,6 +144,9 @@ pre,
 .nav-label {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 1;
+  transition: opacity 0.12s ease;
 }
 
 .nav-dot {
@@ -162,7 +161,7 @@ pre,
 .sidebar-collapse-btn {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
   height: 44px;
   padding: 0 20px;
@@ -170,17 +169,36 @@ pre,
   border-top: 1px solid var(--border);
   background: transparent;
   color: var(--text-muted);
-  font-family: inherit;
+  font-family: var(--font-sans);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
-.sidebar.collapsed .sidebar-collapse-btn {
-  justify-content: center;
-  padding: 0;
+.collapse-chevron {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sidebar.collapsed .collapse-chevron {
+  transform: rotate(180deg);
+}
+
+.collapse-label {
+  white-space: nowrap;
+  opacity: 1;
+  transition: opacity 0.12s ease;
+}
+
+.sidebar.collapsed .brand-wordmark,
+.sidebar.collapsed .nav-label,
+.sidebar.collapsed .collapse-label {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .sidebar-collapse-btn:hover {
@@ -195,6 +213,7 @@ pre,
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
+  contain: layout style;
   position: relative;
 }
 

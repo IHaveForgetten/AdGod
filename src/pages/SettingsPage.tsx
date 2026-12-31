@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   CheckCircle2,
   AlertTriangle,
   Download,
+  Upload,
   RefreshCw,
   Trash2,
   ShieldCheck,
@@ -10,9 +11,9 @@ import {
   Plus,
   Waypoints,
   Activity,
+  Cpu,
 } from "lucide-react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { enable as enableAutostart, disable as disableAutostart } from "@tauri-apps/plugin-autostart";
 import type { Dict } from "../i18n/zh-CN";
 import type {
   AppSettings,
@@ -20,8 +21,16 @@ import type {
   NetworkSettings,
   OutboundProxySettings,
   ThemeMode,
+  WebDavBackupEntry,
+  WebDavBackupResult,
+  WebDavDeleteResult,
+  WebDavRestoreResult,
+  WebDavSettings,
+  WebDavTestResult,
 } from "../types/ipc";
 import { FluentToggle } from "../components/FluentToggle";
+import { WebDavBackupCard } from "../components/WebDavBackupCard";
+import pkg from "../../package.json";
 
 interface SettingsPageProps {
   dict: Dict;
@@ -39,8 +48,24 @@ interface SettingsPageProps {
   onExportCa: (path: string) => Promise<void>;
   onSetFirefoxRoots: (enabled: boolean) => Promise<void>;
   onClearPinned: () => Promise<void>;
+  onDownloadWinDivert: () => Promise<void>;
+  onRelaunchAdmin: () => Promise<void>;
+  onConfigureAutostart: (enabled: boolean, elevated: boolean) => Promise<void>;
+  onRerunOnboarding: () => void;
   onExportDiagnostics: (path: string) => Promise<void>;
+  onExportPortableConfig: (path: string) => Promise<void>;
+  onImportPortableConfig: (rawJson: string) => Promise<unknown>;
+  onOpenHomeImport: (raw: string) => Promise<boolean>;
   onEmergencyResetProxy: () => Promise<void>;
+  onSaveWebDav: (next: WebDavSettings) => Promise<boolean>;
+  onTestWebDav: (draft: WebDavSettings) => Promise<WebDavTestResult | null>;
+  onWebDavBackupNow: () => Promise<WebDavBackupResult | null>;
+  onWebDavListBackups: () => Promise<WebDavBackupEntry[] | null>;
+  onWebDavRestoreBackup: (
+    fileName: string,
+    decryptionPassword?: string
+  ) => Promise<WebDavRestoreResult | null>;
+  onWebDavDeleteBackup: (fileName: string) => Promise<WebDavDeleteResult | null>;
 }
 
 type SettingsTab = "general" | "network" | "support";
@@ -61,17 +86,32 @@ export function SettingsPage({
   onExportCa,
   onSetFirefoxRoots,
   onClearPinned,
+  onDownloadWinDivert,
+  onRelaunchAdmin,
+  onConfigureAutostart,
+  onRerunOnboarding,
   onExportDiagnostics,
+  onExportPortableConfig,
+  onImportPortableConfig,
+  onOpenHomeImport,
   onEmergencyResetProxy,
+  onSaveWebDav,
+  onTestWebDav,
+  onWebDavBackupNow,
+  onWebDavListBackups,
+  onWebDavRestoreBackup,
+  onWebDavDeleteBackup,
 }: SettingsPageProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
-  const { settings, certStatus, chainedUpstream } = snapshot;
+  const { settings, certStatus, chainedUpstream, windivertStatus } = snapshot;
   const ob = settings.outboundProxy;
   const [portInput, setPortInput] = useState(String(settings.network.proxyPort));
   const [manualProxyInput, setManualProxyInput] = useState(ob.manualProxy ?? "");
   const [detecting, setDetecting] = useState(false);
   const [testingUpstream, setTestingUpstream] = useState(false);
+  const [downloadingWd, setDownloadingWd] = useState(false);
   const [newExcl, setNewExcl] = useState("");
+  const portableFileRef = useRef<HTMLInputElement>(null);
 
   const patchGeneral = (partial: Partial<AppSettings["general"]>) => {
     onSaveSettings({
@@ -81,13 +121,7 @@ export function SettingsPage({
   };
 
   const handleAutostart = async (next: boolean) => {
-    try {
-      if (next) await enableAutostart();
-      else await disableAutostart();
-    } catch {
-      // ignore in dev
-    }
-    patchGeneral({ autostart: next });
+    await onConfigureAutostart(next, settings.network.captureMode === "winDivert");
   };
 
   const handleExportCa = async () => {
@@ -112,6 +146,32 @@ export function SettingsPage({
     } catch {
       // canceled
     }
+  };
+
+  const handleExportPortable = async () => {
+    try {
+      const target = await saveDialog({
+        defaultPath: "adgod-config-v1.json",
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (target) await onExportPortableConfig(target);
+    } catch {
+      // canceled
+    }
+  };
+
+  const handleImportPortableFile = async (file: File) => {
+    const raw = (await file.text()).replace(/^\uFEFF/, "").trim();
+    try {
+      const parsed = JSON.parse(raw) as { type?: unknown };
+      if (parsed && parsed.type === "adgod-home-connect") {
+        await onOpenHomeImport(raw);
+        return;
+      }
+    } catch {
+      // fall through so Rust reports exact parse error
+    }
+    await onImportPortableConfig(raw);
   };
 
   return (
@@ -191,12 +251,42 @@ export function SettingsPage({
           </div>
 
           <div className="card-row">
-            <div className="row-title">{dict.settings.autostart}</div>
-            <FluentToggle
-              checked={settings.general.autostart}
-              onChange={handleAutostart}
-              ariaLabel={dict.settings.autostart}
-            />
+            <div>
+              <div className="inline-row" style={{ gap: 8 }}>
+                <span className="row-title">{dict.settings.autostart}</span>
+                {settings.general.autostart && (
+                  <span
+                    className={`badge ${snapshot.autostartElevated ? "badge-allowed" : "badge-bypassed"}`}
+                  >
+                    {snapshot.autostartElevated
+                      ? dict.settings.autostartElevatedBadge
+                      : dict.settings.autostartStandardBadge}
+                  </span>
+                )}
+              </div>
+              {settings.network.captureMode === "winDivert" && (
+                <div className="row-desc">{dict.settings.autostartWinDivertHint}</div>
+              )}
+            </div>
+            <div className="inline-row" style={{ gap: 8 }}>
+              {settings.general.autostart &&
+                settings.network.captureMode === "winDivert" &&
+                !snapshot.autostartElevated && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => onConfigureAutostart(true, true)}
+                  >
+                    <ShieldCheck size={13} />
+                    {dict.settings.autostartUpgradeBtn}
+                  </button>
+                )}
+              <FluentToggle
+                checked={settings.general.autostart}
+                onChange={handleAutostart}
+                ariaLabel={dict.settings.autostart}
+              />
+            </div>
           </div>
 
           <div className="card-row">
@@ -216,6 +306,81 @@ export function SettingsPage({
               ariaLabel={dict.settings.startMinimized}
             />
           </div>
+
+          <div className="card-row">
+            <div>
+              <div className="row-title">{dict.settings.autoUpdateLabel}</div>
+              <div className="row-desc">{dict.settings.autoUpdateDesc}</div>
+            </div>
+            <select
+              className="select"
+              style={{ width: 150 }}
+              value={settings.general.autoUpdateFiltersHours}
+              onChange={(e) => patchGeneral({ autoUpdateFiltersHours: Number(e.target.value) })}
+            >
+              <option value={0}>{dict.settings.autoUpdateOff}</option>
+              <option value={6}>{dict.settings.autoUpdateEveryHours.replace("{h}", "6")}</option>
+              <option value={12}>{dict.settings.autoUpdateEveryHours.replace("{h}", "12")}</option>
+              <option value={24}>{dict.settings.autoUpdateEveryHours.replace("{h}", "24")}</option>
+              <option value={48}>{dict.settings.autoUpdateEveryHours.replace("{h}", "48")}</option>
+            </select>
+          </div>
+
+          <div className="card-row">
+            <div>
+              <div className="row-title">{dict.settings.rerunOnboarding}</div>
+              <div className="row-desc">{dict.settings.rerunOnboardingDesc}</div>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={onRerunOnboarding}>
+              <RotateCcw size={13} />
+              {dict.settings.rerunOnboarding}
+            </button>
+          </div>
+
+          <div className="card">
+            <div className="row-title" style={{ marginBottom: 4 }}>
+              {dict.settings.portableTitle}
+            </div>
+            <div className="row-desc" style={{ marginBottom: 12 }}>
+              {dict.settings.portableDesc}
+            </div>
+            <div className="inline-row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <input
+                ref={portableFileRef}
+                type="file"
+                accept=".json"
+                style={{ display: "none" }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) await handleImportPortableFile(file);
+                }}
+              />
+              <button type="button" className="btn btn-sm" onClick={handleExportPortable}>
+                <Download size={14} />
+                {dict.settings.portableExport}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => portableFileRef.current?.click()}
+              >
+                <Upload size={14} />
+                {dict.settings.portableImport}
+              </button>
+            </div>
+          </div>
+
+          <WebDavBackupCard
+            dict={dict}
+            webdav={settings.webdav}
+            onSave={onSaveWebDav}
+            onTest={onTestWebDav}
+            onBackupNow={onWebDavBackupNow}
+            onListBackups={onWebDavListBackups}
+            onRestoreBackup={onWebDavRestoreBackup}
+            onDeleteBackup={onWebDavDeleteBackup}
+          />
         </div>
       )}
 
@@ -467,6 +632,130 @@ export function SettingsPage({
             </div>
           </div>
 
+          {/* Traffic Capture Mode: System Proxy vs Optional WinDivert Kernel Capture */}
+          <div className="card">
+            <div className="inline-row" style={{ marginBottom: 10 }}>
+              <span
+                className="metric-icon-box"
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  background: windivertStatus?.running ? "var(--accent-soft)" : "var(--bg-hover)",
+                  color: windivertStatus?.running ? "var(--accent)" : "var(--text-muted)",
+                }}
+              >
+                <Cpu size={18} />
+              </span>
+              <div style={{ flex: 1 }}>
+                <div className="row-title">{dict.settings.captureModeTitle}</div>
+                <div className="row-desc">{dict.settings.captureModeDesc}</div>
+              </div>
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={settings.network.captureMode !== "winDivert" ? "active" : ""}
+                  onClick={() => onUpdateNetwork({ ...settings.network, captureMode: "systemProxy" })}
+                >
+                  {dict.settings.captureSystemProxy}
+                </button>
+                <button
+                  type="button"
+                  className={settings.network.captureMode === "winDivert" ? "active" : ""}
+                  onClick={() => onUpdateNetwork({ ...settings.network, captureMode: "winDivert" })}
+                >
+                  {dict.settings.captureWinDivert}
+                </button>
+              </div>
+            </div>
+
+            {settings.network.captureMode === "winDivert" && (
+              <div className="stack-sm" style={{ paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                <div className="inline-row" style={{ gap: 8, flexWrap: "wrap" }}>
+                  <span className={`badge ${windivertStatus?.running ? "badge-allowed" : "badge-bypassed"}`}>
+                    {windivertStatus?.running ? dict.settings.wdRunning : dict.settings.wdStopped}
+                  </span>
+                  <span className={`badge ${windivertStatus?.isElevated ? "badge-allowed" : "badge-threat"}`}>
+                    {windivertStatus?.isElevated ? dict.settings.wdAdminOk : dict.settings.wdAdminNeeded}
+                  </span>
+                  <span className={`badge ${windivertStatus?.driverPresent ? "badge-allowed" : "badge-threat"}`}>
+                    {windivertStatus?.driverPresent ? dict.settings.wdDriverOk : dict.settings.wdDriverMissing}
+                  </span>
+                  {windivertStatus?.proxyPortIntercepted != null && (
+                    <span className="badge badge-allowed mono">
+                      {dict.settings.wdProxyIntercepted}: 127.0.0.1:{windivertStatus.proxyPortIntercepted}
+                    </span>
+                  )}
+                  <div className="spacer" />
+                  {!windivertStatus?.driverPresent && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={downloadingWd}
+                      onClick={async () => {
+                        setDownloadingWd(true);
+                        try {
+                          await onDownloadWinDivert();
+                        } finally {
+                          setDownloadingWd(false);
+                        }
+                      }}
+                    >
+                      <Download size={13} className={downloadingWd ? "spin" : undefined} />
+                      {dict.settings.wdDownloadDriver}
+                    </button>
+                  )}
+                  {!windivertStatus?.isElevated && (
+                    <button type="button" className="btn btn-sm" onClick={onRelaunchAdmin}>
+                      <ShieldCheck size={13} />
+                      {dict.settings.wdRelaunchAdmin}
+                    </button>
+                  )}
+                </div>
+
+                {windivertStatus?.lastError && (
+                  <div style={{ fontSize: 12, color: "var(--danger)" }}>
+                    {windivertStatus.lastError}
+                  </div>
+                )}
+
+                <div className="inline-row" style={{ padding: "4px 0" }}>
+                  <div style={{ flex: 1 }}>
+                    <div className="row-title" style={{ fontSize: 13 }}>{dict.settings.wdBlockQuic}</div>
+                    <div className="row-desc">{dict.settings.wdBlockQuicDesc}</div>
+                  </div>
+                  <FluentToggle
+                    checked={settings.network.windivertBlockQuic}
+                    onChange={(v) => onUpdateNetwork({ ...settings.network, windivertBlockQuic: v })}
+                    ariaLabel={dict.settings.wdBlockQuic}
+                  />
+                </div>
+
+                <div className="inline-row" style={{ padding: "4px 0" }}>
+                  <div style={{ flex: 1 }}>
+                    <div className="row-title" style={{ fontSize: 13 }}>{dict.settings.wdRedirectTcp}</div>
+                    <div className="row-desc">{dict.settings.wdRedirectTcpDesc}</div>
+                  </div>
+                  <FluentToggle
+                    checked={settings.network.windivertRedirectTcp}
+                    onChange={(v) => onUpdateNetwork({ ...settings.network, windivertRedirectTcp: v })}
+                    ariaLabel={dict.settings.wdRedirectTcp}
+                  />
+                </div>
+
+                <div className="inline-row" style={{ gap: 16, fontSize: 12, color: "var(--text-muted)", flexWrap: "wrap" }}>
+                  <span className="mono">{dict.settings.wdStatsQuic}: {windivertStatus?.quicDropped ?? 0}</span>
+                  <span className="mono">{dict.settings.wdStatsTcp}: {windivertStatus?.tcpRedirected ?? 0}</span>
+                  <span className="mono">{dict.settings.wdStatsProxy}: {windivertStatus?.proxyRedirected ?? 0}</span>
+                </div>
+
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                  {dict.settings.wdNote}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="card-row">
             <div>
               <div className="row-title">{dict.settings.manageProxy}</div>
@@ -632,7 +921,7 @@ export function SettingsPage({
           <div className="card">
             <div className="row-title">AdGod for Windows 11</div>
             <div className="row-desc" style={{ marginTop: 4 }}>
-              Version 1.0.0 · Tauri v2 + Rust (Hyper 1 / Tokio-Rustls / Rcgen / Adblock-Rust / Hickory DNS / SQLite) + React 19
+              Version {pkg.version} · Tauri v2 + Rust (Hyper 1 / Tokio-Rustls / Rcgen / Adblock-Rust / Hickory DNS / SQLite) + React 19
             </div>
             <div className="mono selectable" style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 10 }}>
               {dict.settings.dataDir}: {snapshot.dataDir}

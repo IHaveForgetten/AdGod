@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AdGod</string>
+    <string name="app_full_name">AdGod for Android</string>
+    <string name="tile_label">AdGod</string>
+    <string name="notif_channel_name">AdGod 保护状态</string>
+    <string name="notif_protected_title">AdGod 正在保护中</string>
+    <string name="notif_paused_title">AdGod 已暂停</string>
+    <string name="notif_blocked_summary">近 24 小时已拦截 %1$d 次请求</string>
+    <string name="notif_action_pause">暂停</string>
+    <string name="notif_action_resume">恢复</string>
+    <string name="notif_action_log">日志</string>
+
+    <string name="nav_home">主页</string>
+    <string name="nav_protection">防护</string>
+    <string name="nav_stats">统计</string>
+    <string name="nav_settings">设置</string>
+
+    <string name="status_protected">保护已开启</string>
+    <string name="status_paused">保护已暂停</string>
+    <string name="status_starting">正在启动…</string>
+    <string name="status_hint_on">本地 VPN 与 DNS 过滤运行中</string>
+    <string name="status_hint_off">点击盾牌开关启动全局防护</string>
+    <string name="status_proxy_mode">仅本地代理共存模式运行中</string>
+
+    <string name="stat_ads">广告已拦截</string>
+    <string name="stat_trackers">追踪器已拦截</string>
+    <string name="stat_dns">DNS 已拦截</string>
+    <string name="stat_threats">威胁已拦截</string>
+    <string name="stat_saved">节省流量</string>
+    <string name="stat_total_requests">总请求数</string>
+    <string name="stat_block_rate">拦截率</string>
+    <string name="stat_companies">公司</string>
+    <string name="stat_apps">应用</string>
+    <string name="stat_domains">域名</string>
+
+    <string name="module_adblocker">广告拦截</string>
+    <string name="module_dns">DNS 保护</string>
+    <string name="module_stealth">跟踪保护</string>
+    <string name="module_security">浏览安全</string>
+    <string name="module_apps">应用管理</string>
+    <string name="module_https">HTTPS 过滤</string>
+
+    <string name="filtering_log">实时过滤日志</string>
+    <string name="action_block">屏蔽</string>
+    <string name="action_allow">放行</string>
+    <string name="action_clear">清空</string>
+    <string name="action_update_all">全部更新</string>
+    <string name="action_save">保存</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_add">添加</string>
+    <string name="action_close">关闭</string>
+</resources>

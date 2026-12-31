@@ -9,12 +9,64 @@ export interface DesktopIntegrationConfig {
 }
 
 export interface DesktopStats24h {
+  totalRequests?: number;
   totalBlocked: number;
   adsBlocked: number;
   trackersBlocked: number;
   threatsBlocked: number;
   dnsBlocked: number;
   bytesSaved: number;
+}
+
+export interface DesktopHourlyPoint {
+  bucketHour: number;
+  totalRequests: number;
+  adsBlocked: number;
+  trackersBlocked: number;
+  threatsBlocked: number;
+  dnsBlocked: number;
+  bytesSaved: number;
+}
+
+export interface DesktopCompanyStatRow {
+  company: string;
+  category: string;
+  totalRequests: number;
+  blockedRequests: number;
+  bytesSaved: number;
+}
+
+export interface DesktopAppStatRow {
+  appName: string;
+  appPath: string;
+  totalRequests: number;
+  blockedRequests: number;
+  bytesSaved: number;
+}
+
+export interface DesktopDomainStatRow {
+  domain: string;
+  totalRequests: number;
+  blockedRequests: number;
+  bytesSaved: number;
+}
+
+export interface DesktopOverviewStats {
+  totalRequests: number;
+  adsBlocked: number;
+  trackersBlocked: number;
+  threatsBlocked: number;
+  dnsBlocked: number;
+  bytesSaved: number;
+  timeline: DesktopHourlyPoint[];
+}
+
+export interface DesktopStatisticsBundle {
+  range: string;
+  overview: DesktopOverviewStats;
+  companies: DesktopCompanyStatRow[];
+  apps: DesktopAppStatRow[];
+  domains: DesktopDomainStatRow[];
 }
 
 export interface DesktopBridgeState {
@@ -26,6 +78,9 @@ export interface DesktopBridgeState {
   bridgePort: number;
   protectionEnabled: boolean;
   chainedUpstream: string | null;
+  adBlockerEnabled: boolean;
+  stealthEnabled: boolean;
+  browsingSecurityEnabled: boolean;
   totalAdRules: number;
   totalDnsRules: number;
   userRulesCount: number;
@@ -171,6 +226,8 @@ export type RuntimeMessage =
   | { type: "GET_LOGS" }
   | { type: "CLEAR_LOGS" }
   | { type: "CLEAR_STATS" }
+  | { type: "GET_DESKTOP_STATS"; range?: "24h" | "7d" | "30d" | "all" }
+  | { type: "CLEAR_DESKTOP_STATS" }
   | { type: "BYPASS_THREAT"; domain: string; url?: string }
   | { type: "SYNC_USERSCRIPTS" }
   | { type: "CHECK_USERSCRIPTS_API" }
@@ -178,6 +235,8 @@ export type RuntimeMessage =
   | { type: "OPEN_DESKTOP_PAGE"; page?: string }
   | { type: "REFRESH_DESKTOP_STATUS"; domain?: string }
   | { type: "SHOW_TOAST"; text: string; kind?: "ok" | "err" | "info" }
+  | { type: "GET_COSMETIC_STATE"; hostname: string }
+  | { type: "TOGGLE_MODULE"; module: "stealth" | "security"; enabled: boolean }
   | { type: "REFRESH_COSMETIC" };
 
 export const DEFAULT_TRACKING_PARAMS = [

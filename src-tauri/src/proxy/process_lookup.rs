@@ -11,7 +11,7 @@ pub struct ProcessInfo {
 
 #[derive(Clone)]
 pub struct ProcessLookup {
-    cache: Arc<DashMap<u16, (ProcessInfo, Instant)>>,
+    cache: Arc<DashMap<u16, (Option<u32>, ProcessInfo, Instant)>>,
 }
 
 impl Default for ProcessLookup {
@@ -28,27 +28,38 @@ impl ProcessLookup {
     }
 
     pub fn lookup(&self, peer_addr: SocketAddr) -> ProcessInfo {
+        self.lookup_with_pid(peer_addr).1
+    }
+
+    pub fn lookup_with_pid(&self, peer_addr: SocketAddr) -> (Option<u32>, ProcessInfo) {
         let port = peer_addr.port();
         if let Some(entry) = self.cache.get(&port) {
-            if entry.1.elapsed() < Duration::from_secs(5) {
-                return entry.0.clone();
+            if entry.2.elapsed() < Duration::from_secs(2) {
+                return (entry.0, entry.1.clone());
             }
         }
 
-        let info = lookup_native(peer_addr).unwrap_or_else(|| ProcessInfo {
-            exe_name: "Unknown App".to_string(),
-            exe_path: String::new(),
-        });
-        self.cache.insert(port, (info.clone(), Instant::now()));
+        let (pid, info) = match lookup_native(peer_addr) {
+            Some((p, i)) => (Some(p), i),
+            None => (
+                None,
+                ProcessInfo {
+                    exe_name: "Unknown App".to_string(),
+                    exe_path: String::new(),
+                },
+            ),
+        };
+        self.cache.insert(port, (pid, info.clone(), Instant::now()));
         if self.cache.len() > 2048 {
-            self.cache.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(10));
+            self.cache
+                .retain(|_, (_, _, ts)| ts.elapsed() < Duration::from_secs(10));
         }
-        info
+        (pid, info)
     }
 }
 
 #[cfg(target_os = "windows")]
-fn lookup_native(peer_addr: SocketAddr) -> Option<ProcessInfo> {
+fn lookup_native(peer_addr: SocketAddr) -> Option<(u32, ProcessInfo)> {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::NetworkManagement::IpHelper::{
@@ -157,11 +168,11 @@ fn lookup_native(peer_addr: SocketAddr) -> Option<ProcessInfo> {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| exe_path.clone());
-        Some(ProcessInfo { exe_name, exe_path })
+        Some((found_pid, ProcessInfo { exe_name, exe_path }))
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn lookup_native(_peer_addr: SocketAddr) -> Option<ProcessInfo> {
+fn lookup_native(_peer_addr: SocketAddr) -> Option<(u32, ProcessInfo)> {
     None
 }

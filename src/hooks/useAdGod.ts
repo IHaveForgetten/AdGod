@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AdGodHomeProbeResult,
+  ApplyHomeImportRequest,
+  ApplyHomeImportResult,
   AppSettings,
   BrowsingSecuritySettings,
   CertStatus,
@@ -10,15 +13,24 @@ import type {
   DnsSettings,
   FilterCategory,
   FilterLogEvent,
+  HomeImportProfile,
   ManagedApp,
   NetworkSettings,
   OutboundProxySettings,
   PageId,
+  PortableConfigImportResult,
   StatisticsBundle,
   StealthSettings,
   TempBypassEntry,
   UserRuleEntry,
   UserScriptItem,
+  WebDavBackupEntry,
+  WebDavBackupResult,
+  WebDavDeleteResult,
+  WebDavRestoreResult,
+  WebDavSettings,
+  WebDavTestResult,
+  WinDivertStatus,
 } from "../types/ipc";
 
 export interface ToastMessage {
@@ -36,7 +48,9 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
   const [protectionTransition, setProtectionTransition] = useState<
     "enabling" | "disabling" | null
   >(null);
+  const [homeImportProfile, setHomeImportProfile] = useState<HomeImportProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initError, setInitError] = useState<string | null>(null);
 
   const pushToast = useCallback((text: string, kind: "ok" | "err" | "info" = "ok") => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -46,15 +60,29 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     }, 3200);
   }, []);
 
-  const refreshDashboard = useCallback(async () => {
-    try {
-      const snap = await invoke<DashboardSnapshot>("get_dashboard_state");
-      setDashboard(snap);
-    } catch (e) {
-      pushToast(String(e), "err");
-    } finally {
-      setLoading(false);
+  const refreshDashboard = useCallback(async (withRetry = false): Promise<boolean> => {
+    const delays = withRetry ? [0, 300, 600, 1200, 2000, 3000] : [0];
+    let lastErr = "";
+    for (const delay of delays) {
+      if (delay > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, delay));
+      }
+      try {
+        const snap = await invoke<DashboardSnapshot>("get_dashboard_state");
+        setDashboard(snap);
+        setInitError(null);
+        setLoading(false);
+        return true;
+      } catch (e) {
+        lastErr = String(e);
+      }
     }
+    setInitError(lastErr || "无法连接 AdGod 后台服务");
+    if (!withRetry) {
+      pushToast(lastErr, "err");
+    }
+    setLoading(false);
+    return false;
   }, [pushToast]);
 
   const refreshApps = useCallback(async () => {
@@ -75,11 +103,105 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     }
   }, []);
 
+  const openHomeImportFromRaw = useCallback(
+    async (raw: string) => {
+      try {
+        const parsed = await invoke<HomeImportProfile>("parse_home_import_payload", { raw });
+        setHomeImportProfile(parsed);
+        return true;
+      } catch (e) {
+        pushToast(`导入链接解析失败: ${e}`, "err");
+        return false;
+      }
+    },
+    [pushToast]
+  );
+
+  const dismissHomeImport = useCallback(async () => {
+    setHomeImportProfile(null);
+    try {
+      await invoke("clear_pending_home_import");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const applyHomeImport = useCallback(
+    async (request: ApplyHomeImportRequest) => {
+      const res = await invoke<ApplyHomeImportResult>("apply_home_import_profile", { request });
+      setDashboard(res.dashboard);
+      setHomeImportProfile(null);
+      if (res.syncError) {
+        pushToast(
+          `已启用 AdGod Home DNS，但规则同步失败: ${res.syncError}`,
+          "info"
+        );
+      } else if (res.syncedConfig && res.syncSummary) {
+        const s = res.syncSummary;
+        pushToast(
+          `已接入 AdGod Home 并同步规则（DNS规则 +${s.dnsUserRulesAdded}，DNS列表 +${s.dnsFiltersAdded}，用户规则 +${s.userRulesAdded}，白名单 +${s.allowlistAdded}）`,
+          "ok"
+        );
+      } else {
+        pushToast("已导入并启用 AdGod Home 上游 DNS", "ok");
+      }
+      return res;
+    },
+    [pushToast]
+  );
+
+  const exportPortableConfigV1 = useCallback(
+    async (targetPath: string) => {
+      try {
+        await invoke("export_portable_config_v1", { targetPath });
+        pushToast(`已导出跨端配置至 ${targetPath}`, "ok");
+      } catch (e) {
+        pushToast(String(e), "err");
+      }
+    },
+    [pushToast]
+  );
+
+  const importPortableConfigV1 = useCallback(
+    async (rawJson: string) => {
+      try {
+        const res = await invoke<PortableConfigImportResult>("import_portable_config_v1", {
+          rawJson,
+        });
+        setDashboard(res.dashboard);
+        const s = res.summary;
+        const skippedNote =
+          s.dnsUpstreamsSkipped > 0 ? `，跳过不兼容上游 ${s.dnsUpstreamsSkipped}` : "";
+        pushToast(
+          `跨端配置已合并（订阅 +${s.subscriptionsAdded}，规则 +${s.userRulesAdded}，白名单 +${s.allowlistAdded}，DNS上游 +${s.dnsUpstreamsAdded}，DNS规则 +${s.dnsUserRulesAdded}${skippedNote}）`,
+          "ok"
+        );
+        return res;
+      } catch (e) {
+        pushToast(String(e), "err");
+        return null;
+      }
+    },
+    [pushToast]
+  );
+
   useEffect(() => {
-    refreshDashboard();
+    invoke("mark_frontend_ready").catch(() => {
+      // ignore in browser preview
+    });
+    void refreshDashboard(true);
     refreshLogs();
     refreshApps();
-  }, [refreshDashboard, refreshLogs, refreshApps]);
+    invoke<string | null>("get_pending_home_import")
+      .then((pending) => {
+        if (pending && pending.trim()) {
+          openHomeImportFromRaw(pending);
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+  }, [refreshDashboard, refreshLogs, refreshApps, openHomeImportFromRaw]);
 
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
@@ -123,10 +245,21 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
       if (onNavigate) onNavigate(event.payload as PageId);
     }).then((u) => unlisteners.push(u));
 
+    listen<string>("adgod-home-import", (event) => {
+      if (event.payload && event.payload.trim()) {
+        openHomeImportFromRaw(event.payload);
+      }
+    }).then((u) => unlisteners.push(u));
+
+    listen<boolean>("window-shown", () => {
+      invoke("mark_frontend_ready").catch(() => {});
+      void refreshDashboard(false);
+    }).then((u) => unlisteners.push(u));
+
     return () => {
       unlisteners.forEach((u) => u());
     };
-  }, [logsPaused, onNavigate, pushToast, refreshDashboard]);
+  }, [logsPaused, onNavigate, pushToast, refreshDashboard, openHomeImportFromRaw]);
 
   const toggleProtection = useCallback(
     async (enabled: boolean) => {
@@ -296,6 +429,24 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     [pushToast]
   );
 
+  const probeAdGodHome = useCallback(
+    async (address: string, apiToken: string, allowInsecureTls: boolean) => {
+      try {
+        const res = await invoke<AdGodHomeProbeResult>("probe_adgod_home", {
+          address,
+          apiToken: apiToken.trim() || null,
+          allowInsecureTls,
+        });
+        pushToast(`已检测到 ${res.name} v${res.version}`, "ok");
+        return res;
+      } catch (e) {
+        pushToast(String(e), "err");
+        return null;
+      }
+    },
+    [pushToast]
+  );
+
   const clearDnsCache = useCallback(async () => {
     await invoke("clear_dns_cache");
     await refreshDashboard();
@@ -422,15 +573,17 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     [pushToast]
   );
 
-  const detectLocalProxy = useCallback(async () => {
+  const detectLocalProxy = useCallback(async (silent = false) => {
     try {
       const found = await invoke<string | null>("detect_local_proxy");
       await refreshDashboard();
-      if (found) pushToast(`检测到本机代理: ${found}（已自动串联防冲突）`, "ok");
-      else pushToast("未检测到运行中的其他本机代理", "info");
+      if (!silent) {
+        if (found) pushToast(`检测到本机代理: ${found}（已自动串联防冲突）`, "ok");
+        else pushToast("未检测到运行中的其他本机代理", "info");
+      }
       return found;
     } catch (e) {
-      pushToast(String(e), "err");
+      if (!silent) pushToast(String(e), "err");
       return null;
     }
   }, [pushToast, refreshDashboard]);
@@ -448,6 +601,24 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     },
     [pushToast]
   );
+
+  const downloadWinDivertDriver = useCallback(async () => {
+    try {
+      const wd = await invoke<WinDivertStatus>("download_windivert_driver");
+      setDashboard((prev) => (prev ? { ...prev, windivertStatus: wd } : prev));
+      pushToast("WinDivert 官方签名驱动已下载就绪", "ok");
+    } catch (e) {
+      pushToast(String(e), "err");
+    }
+  }, [pushToast]);
+
+  const relaunchAsAdmin = useCallback(async () => {
+    try {
+      await invoke("relaunch_as_admin");
+    } catch (e) {
+      pushToast(String(e), "err");
+    }
+  }, [pushToast]);
 
   const updateAppFiltering = useCallback(
     async (exeName: string, exePath: string, filterTraffic: boolean, filterHttps: boolean) => {
@@ -526,6 +697,29 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     pushToast("统计数据已清空", "ok");
   }, [pushToast, refreshDashboard]);
 
+  const configureAutostart = useCallback(
+    async (enabled: boolean, elevated: boolean) => {
+      try {
+        const snap = await invoke<DashboardSnapshot>("configure_autostart", {
+          enabled,
+          elevated,
+        });
+        setDashboard(snap);
+        pushToast(
+          enabled
+            ? snap.autostartElevated
+              ? "已开启管理员提权开机自启动（支持 WinDivert）"
+              : "已开启开机自启动"
+            : "已关闭开机自启动",
+          "ok"
+        );
+      } catch (e) {
+        pushToast(String(e), "err");
+      }
+    },
+    [pushToast]
+  );
+
   const openLocalPath = useCallback(
     async (path: string, selectFile = false) => {
       try {
@@ -549,9 +743,87 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     [pushToast]
   );
 
+  const updateWebDavSettings = useCallback(
+    async (webdav: WebDavSettings): Promise<boolean> => {
+      try {
+        const snap = await invoke<DashboardSnapshot>("update_webdav_settings", { webdav });
+        setDashboard(snap);
+        pushToast("WebDAV 配置已保存", "ok");
+        return true;
+      } catch (e) {
+        pushToast(String(e), "err");
+        return false;
+      }
+    },
+    [pushToast]
+  );
+
+  const testWebDavConnection = useCallback(
+    async (draft: WebDavSettings): Promise<WebDavTestResult | null> => {
+      const res = await invoke<WebDavTestResult>("test_webdav_connection", { webdavCfg: draft });
+      pushToast(res.message, res.ok ? "ok" : "err");
+      return res;
+    },
+    [pushToast]
+  );
+
+  const webDavBackupNow = useCallback(async (): Promise<WebDavBackupResult | null> => {
+    try {
+      const res = await invoke<WebDavBackupResult>("webdav_backup_now");
+      setDashboard(res.dashboard);
+      const prunedNote =
+        res.deletedOldCount > 0 ? `，已清理 ${res.deletedOldCount} 份旧 desktop 备份` : "";
+      pushToast(`云端备份成功：${res.fileName}${prunedNote}`, "ok");
+      return res;
+    } catch (e) {
+      pushToast(String(e), "err");
+      await refreshDashboard(false);
+      return null;
+    }
+  }, [pushToast, refreshDashboard]);
+
+  const webDavListBackups = useCallback(async (): Promise<WebDavBackupEntry[] | null> => {
+    return invoke<WebDavBackupEntry[]>("webdav_list_backups");
+  }, []);
+
+  const webDavRestoreBackup = useCallback(
+    async (
+      fileName: string,
+      decryptionPassword?: string
+    ): Promise<WebDavRestoreResult | null> => {
+      const res = await invoke<WebDavRestoreResult>("webdav_restore_backup", {
+        fileName,
+        decryptionPassword: decryptionPassword ?? null,
+      });
+      setDashboard(res.dashboard);
+      const s = res.summary;
+      pushToast(
+        `已恢复备份 ${res.fileName}（订阅 +${s.subscriptionsAdded}，规则 +${s.userRulesAdded}，白名单 +${s.allowlistAdded}，DNS规则 +${s.dnsUserRulesAdded}）`,
+        "ok"
+      );
+      return res;
+    },
+    [pushToast]
+  );
+
+  const webDavDeleteBackup = useCallback(
+    async (fileName: string): Promise<WebDavDeleteResult | null> => {
+      try {
+        const res = await invoke<WebDavDeleteResult>("webdav_delete_backup", { fileName });
+        pushToast(`已删除云端备份：${res.fileName}`, "ok");
+        return res;
+      } catch (e) {
+        pushToast(String(e), "err");
+        return null;
+      }
+    },
+    [pushToast]
+  );
+
   return {
     dashboard,
     loading,
+    initError,
     protectionTransition,
     logs,
     logsPaused,
@@ -581,6 +853,13 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     updateDns,
     testDnsLatency,
     addCustomDns,
+    probeAdGodHome,
+    homeImportProfile,
+    openHomeImportFromRaw,
+    dismissHomeImport,
+    applyHomeImport,
+    exportPortableConfigV1,
+    importPortableConfigV1,
     clearDnsCache,
     applySystemDnsPort53,
     restoreSystemDns,
@@ -595,6 +874,9 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     updateOutboundProxy,
     detectLocalProxy,
     testUpstreamProxy,
+    downloadWinDivertDriver,
+    relaunchAsAdmin,
+    configureAutostart,
     updateAppFiltering,
     removeManagedApp,
     toggleExtension,
@@ -606,5 +888,11 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     clearStatistics,
     openLocalPath,
     exportDiagnostics,
+    updateWebDavSettings,
+    testWebDavConnection,
+    webDavBackupNow,
+    webDavListBackups,
+    webDavRestoreBackup,
+    webDavDeleteBackup,
   };
 }

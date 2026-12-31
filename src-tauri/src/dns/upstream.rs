@@ -1,15 +1,199 @@
 use crate::config::models::{DnsProtocol, DnsServerPreset};
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::{Name, RecordType};
+use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::rustls::client::danger::{
+    HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
+};
+use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use tokio_rustls::rustls::{
+    self, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
 use tokio_rustls::TlsConnector;
+
+#[derive(Debug)]
+struct NoCertVerification;
+
+impl ServerCertVerifier for NoCertVerification {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![
+            SignatureScheme::RSA_PKCS1_SHA256,
+            SignatureScheme::RSA_PKCS1_SHA384,
+            SignatureScheme::RSA_PKCS1_SHA512,
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            SignatureScheme::ECDSA_NISTP521_SHA512,
+            SignatureScheme::RSA_PSS_SHA256,
+            SignatureScheme::RSA_PSS_SHA384,
+            SignatureScheme::RSA_PSS_SHA512,
+            SignatureScheme::ED25519,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdGodHomeDnsAddresses {
+    pub udp: String,
+    pub tcp: String,
+    pub doh: Option<String>,
+    pub dot: Option<String>,
+    pub doq: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdGodHomeProbeResult {
+    pub endpoint_url: String,
+    pub name: String,
+    pub version: String,
+    pub initialized: bool,
+    pub protection_enabled: bool,
+    pub dns_addresses: AdGodHomeDnsAddresses,
+    pub auth_required_for_stats: bool,
+    #[serde(default)]
+    pub doq_supported: bool,
+}
+
+fn build_home_probe_candidates(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return vec![format!("{trimmed}/api/v1/info")];
+    }
+    let has_explicit_port = if trimmed.starts_with('[') {
+        trimmed.contains("]:")
+    } else {
+        trimmed.matches(':').count() == 1
+    };
+    if has_explicit_port {
+        vec![
+            format!("http://{trimmed}/api/v1/info"),
+            format!("https://{trimmed}/api/v1/info"),
+        ]
+    } else {
+        vec![
+            format!("http://{trimmed}:3000/api/v1/info"),
+            format!("http://{trimmed}/api/v1/info"),
+            format!("https://{trimmed}/api/v1/info"),
+            format!("https://{trimmed}:3000/api/v1/info"),
+        ]
+    }
+}
+
+pub async fn probe_adgod_home(
+    address: &str,
+    api_token: Option<&str>,
+    allow_insecure_tls: bool,
+) -> Result<AdGodHomeProbeResult, String> {
+    let candidates = build_home_probe_candidates(address);
+    if candidates.is_empty() {
+        return Err("请输入 AdGod Home 地址或局域网 IP".into());
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .danger_accept_invalid_certs(allow_insecure_tls)
+        .build()
+        .map_err(|e| format!("创建探测客户端失败: {e}"))?;
+
+    let token = api_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut last_err = String::new();
+
+    for url in candidates {
+        let mut req = client.get(&url);
+        if let Some(t) = token {
+            req = req.header("Authorization", format!("Bearer {t}"));
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                match resp.json::<serde_json::Value>().await {
+                    Ok(v) => {
+                        let base_url = url
+                            .strip_suffix("/api/v1/info")
+                            .unwrap_or(&url)
+                            .to_string();
+                        let dns_obj = &v["dnsAddresses"];
+                        let udp = dns_obj["udp"].as_str().unwrap_or("").to_string();
+                        let tcp = dns_obj["tcp"].as_str().unwrap_or("").to_string();
+                        if udp.is_empty() && dns_obj["doh"].is_null() && dns_obj["dot"].is_null() {
+                            last_err = format!("响应缺少 dnsAddresses ({base_url})");
+                            continue;
+                        }
+                        return Ok(AdGodHomeProbeResult {
+                            endpoint_url: base_url,
+                            name: v["name"].as_str().unwrap_or("AdGod Home").to_string(),
+                            version: v["version"].as_str().unwrap_or("").to_string(),
+                            initialized: v["initialized"].as_bool().unwrap_or(true),
+                            protection_enabled: v["protectionEnabled"].as_bool().unwrap_or(false),
+                            dns_addresses: AdGodHomeDnsAddresses {
+                                udp,
+                                tcp,
+                                doh: dns_obj["doh"].as_str().map(String::from),
+                                dot: dns_obj["dot"].as_str().map(String::from),
+                                doq: dns_obj["doq"].as_str().map(String::from),
+                            },
+                            auth_required_for_stats: v["authRequiredForStats"]
+                                .as_bool()
+                                .unwrap_or(false),
+                            doq_supported: v["doqSupported"].as_bool().unwrap_or(false),
+                        });
+                    }
+                    Err(e) => {
+                        last_err = format!("解析 JSON 失败: {e}");
+                    }
+                }
+            }
+            Ok(resp) => {
+                last_err = format!("HTTP {} ({url})", resp.status());
+            }
+            Err(e) => {
+                last_err = format!("{url}: {e}");
+            }
+        }
+    }
+
+    Err(format!("未能连接到 AdGod Home：{last_err}"))
+}
 
 pub async fn forward_query(
     server: &DnsServerPreset,
@@ -28,24 +212,34 @@ async fn forward_doh(
     query_wire: &[u8],
     proxy_url: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    if let Some(p_url) = proxy_url {
-        if let Ok(proxy) = reqwest::Proxy::all(p_url) {
-            if let Ok(client) = reqwest::Client::builder()
-                .proxy(proxy)
-                .timeout(Duration::from_secs(5))
-                .build()
-            {
-                if let Ok(resp) = client
-                    .post(&server.endpoint)
-                    .header("content-type", "application/dns-message")
-                    .header("accept", "application/dns-message")
-                    .body(query_wire.to_vec())
-                    .send()
-                    .await
+    let parsed_url = url::Url::parse(&server.endpoint).ok();
+    let is_lan_host = parsed_url
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .map(crate::proxy::outbound::is_lan_or_loopback)
+        .unwrap_or(false);
+
+    if !is_lan_host {
+        if let Some(p_url) = proxy_url {
+            if let Ok(proxy) = reqwest::Proxy::all(p_url) {
+                if let Ok(client) = reqwest::Client::builder()
+                    .proxy(proxy)
+                    .timeout(Duration::from_secs(5))
+                    .danger_accept_invalid_certs(server.allow_insecure_tls)
+                    .build()
                 {
-                    if resp.status().is_success() {
-                        if let Ok(bytes) = resp.bytes().await {
-                            return Ok(bytes.to_vec());
+                    if let Ok(resp) = client
+                        .post(&server.endpoint)
+                        .header("content-type", "application/dns-message")
+                        .header("accept", "application/dns-message")
+                        .body(query_wire.to_vec())
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(bytes) = resp.bytes().await {
+                                return Ok(bytes.to_vec());
+                            }
                         }
                     }
                 }
@@ -55,9 +249,10 @@ async fn forward_doh(
 
     let mut builder = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(5));
+        .timeout(Duration::from_secs(5))
+        .danger_accept_invalid_certs(server.allow_insecure_tls);
     // Bootstrap IP prevents circular DNS lookups when resolving the DoH endpoint itself
-    if let (Ok(parsed), Some(ip_str)) = (url::Url::parse(&server.endpoint), &server.bootstrap_ip) {
+    if let (Some(parsed), Some(ip_str)) = (parsed_url, &server.bootstrap_ip) {
         if let (Some(host), Ok(ip)) = (parsed.host_str(), ip_str.parse::<IpAddr>()) {
             let port = parsed.port_or_known_default().unwrap_or(443);
             builder = builder.resolve(host, SocketAddr::new(ip, port));
@@ -113,11 +308,18 @@ async fn forward_dot(server: &DnsServerPreset, query_wire: &[u8]) -> Result<Vec<
             .ok_or_else(|| "DoT host has no addresses".to_string())?
     };
 
-    let mut root_store = RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls_cfg = ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let tls_cfg = if server.allow_insecure_tls {
+        ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoCertVerification))
+            .with_no_client_auth()
+    } else {
+        let mut root_store = RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth()
+    };
     let connector = TlsConnector::from(Arc::new(tls_cfg));
     let server_name =
         ServerName::try_from(host.to_string()).map_err(|_| "Invalid DoT server name".to_string())?;
@@ -200,4 +402,111 @@ pub async fn measure_server_latency(
     let start = Instant::now();
     let _ = forward_query(server, &query, proxy_url).await?;
     Ok(start.elapsed().as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use hyper::body::Incoming;
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper::{Request, Response, StatusCode};
+    use hyper_util::rt::TokioIo;
+    use std::convert::Infallible;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn legacy_dns_preset_defaults_allow_insecure_tls_false() {
+        let raw = r#"{
+            "id": "legacy",
+            "name": "Legacy",
+            "provider": "Custom",
+            "description": "old",
+            "protocol": "doh",
+            "endpoint": "https://dns.example/dns-query",
+            "bootstrapIp": null,
+            "custom": true,
+            "lastLatencyMs": null
+        }"#;
+        let parsed: DnsServerPreset = serde_json::from_str(raw).unwrap();
+        assert!(!parsed.allow_insecure_tls);
+    }
+
+    #[tokio::test]
+    async fn probes_adgod_home_info_public_and_bearer_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(|req: Request<Incoming>| async move {
+                        let auth = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if req.uri().path() == "/api/v1/info" {
+                            if auth == "Bearer secret-123" || auth.is_empty() {
+                                let body = serde_json::json!({
+                                    "name": "AdGod Home",
+                                    "version": "1.0.1",
+                                    "initialized": true,
+                                    "protectionEnabled": true,
+                                    "dnsAddresses": {
+                                        "udp": "udp://127.0.0.1:5353",
+                                        "tcp": "tcp://127.0.0.1:5353",
+                                        "doh": "https://127.0.0.1:8443/dns-query",
+                                        "dot": "tls://127.0.0.1:853",
+                                        "doq": null
+                                    },
+                                    "authRequiredForStats": auth.is_empty(),
+                                    "doqSupported": false
+                                });
+                                return Ok::<_, Infallible>(
+                                    Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header("content-type", "application/json")
+                                        .body(Full::new(Bytes::from(body.to_string())))
+                                        .unwrap(),
+                                );
+                            }
+                            return Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(StatusCode::UNAUTHORIZED)
+                                    .body(Full::new(Bytes::from_static(b"{}")))
+                                    .unwrap(),
+                            );
+                        }
+                        Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::NOT_FOUND)
+                                .body(Full::new(Bytes::new()))
+                                .unwrap(),
+                        )
+                    });
+                    let _ = http1::Builder::new().serve_connection(io, svc).await;
+                });
+            }
+        });
+
+        let ok_pub = probe_adgod_home(&format!("127.0.0.1:{port}"), None, false)
+            .await
+            .unwrap();
+        assert_eq!(ok_pub.name, "AdGod Home");
+        assert_eq!(ok_pub.version, "1.0.1");
+        assert_eq!(ok_pub.dns_addresses.doh.as_deref(), Some("https://127.0.0.1:8443/dns-query"));
+        assert!(ok_pub.auth_required_for_stats);
+
+        let ok_tok = probe_adgod_home(&format!("http://127.0.0.1:{port}"), Some("secret-123"), false)
+            .await
+            .unwrap();
+        assert!(!ok_tok.auth_required_for_stats);
+
+        let bad_tok = probe_adgod_home(&format!("http://127.0.0.1:{port}"), Some("wrong"), false).await;
+        assert!(bad_tok.is_err());
+    }
 }

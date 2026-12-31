@@ -23,6 +23,7 @@ export interface GeneralSettings {
   closeToTray: boolean;
   autoUpdateFiltersHours: number;
   startMinimized: boolean;
+  onboardingCompleted: boolean;
 }
 
 export interface FilterSubscription {
@@ -79,6 +80,88 @@ export interface DnsServerPreset {
   bootstrapIp: string | null;
   custom: boolean;
   lastLatencyMs: number | null;
+  allowInsecureTls?: boolean;
+}
+
+export interface AdGodHomeDnsAddresses {
+  udp: string;
+  tcp: string;
+  doh: string | null;
+  dot: string | null;
+  doq: string | null;
+}
+
+export interface AdGodHomeProbeResult {
+  endpointUrl: string;
+  name: string;
+  version: string;
+  initialized: boolean;
+  protectionEnabled: boolean;
+  dnsAddresses: AdGodHomeDnsAddresses;
+  authRequiredForStats: boolean;
+  doqSupported: boolean;
+}
+
+export interface HomeImportProfile {
+  sourceFormat: "deepLink" | "profileJson" | string;
+  protocolVersion: number;
+  name: string;
+  host: string | null;
+  apiUrl: string | null;
+  requestedProtocol: string;
+  effectiveProtocol: DnsProtocol;
+  protocolFallbackReason: string | null;
+  dohUrl: string | null;
+  dotUrl: string | null;
+  doqUrl: string | null;
+  udpAddr: string | null;
+  clientId: string;
+  allowInsecureTls: boolean;
+  apiToken: string | null;
+  hasToken: boolean;
+  syncConfig: boolean;
+  target: string | null;
+  version: string | null;
+  resolvedEndpoint: string;
+  rawPayload: string;
+}
+
+export interface ApplyHomeImportRequest {
+  name: string;
+  host: string | null;
+  apiUrl: string | null;
+  protocol: DnsProtocol;
+  dohUrl: string | null;
+  dotUrl: string | null;
+  udpAddr: string | null;
+  clientId: string;
+  allowInsecureTls: boolean;
+  apiToken: string | null;
+  syncConfig: boolean;
+  version: string | null;
+}
+
+export interface PortableConfigImportSummary {
+  subscriptionsAdded: number;
+  userRulesAdded: number;
+  allowlistAdded: number;
+  dnsUpstreamsAdded: number;
+  dnsUpstreamsSkipped: number;
+  dnsFiltersAdded: number;
+  dnsUserRulesAdded: number;
+  stealthUpdated: boolean;
+}
+
+export interface ApplyHomeImportResult {
+  dashboard: DashboardSnapshot;
+  syncedConfig: boolean;
+  syncSummary: PortableConfigImportSummary | null;
+  syncError: string | null;
+}
+
+export interface PortableConfigImportResult {
+  dashboard: DashboardSnapshot;
+  summary: PortableConfigImportSummary;
 }
 
 export interface DnsFilterList {
@@ -112,6 +195,8 @@ export interface BrowsingSecuritySettings {
   threatCount: number;
 }
 
+export type CaptureMode = "systemProxy" | "winDivert";
+
 export interface NetworkSettings {
   proxyHost: string;
   proxyPort: number;
@@ -122,6 +207,23 @@ export interface NetworkSettings {
   bypassPinnedCerts: boolean;
   httpsBrowsersOnly: boolean;
   useBuiltinHttpsExclusions: boolean;
+  captureMode: CaptureMode;
+  windivertBlockQuic: boolean;
+  windivertRedirectTcp: boolean;
+  transparentHttpPort: number;
+  transparentHttpsPort: number;
+}
+
+export interface WinDivertStatus {
+  running: boolean;
+  driverPresent: boolean;
+  driverPath: string | null;
+  isElevated: boolean;
+  quicDropped: number;
+  tcpRedirected: number;
+  proxyPortIntercepted: number | null;
+  proxyRedirected: number;
+  lastError: string | null;
 }
 
 export interface ManagedApp {
@@ -158,6 +260,61 @@ export interface OutboundProxySettings {
   proxyInternalTraffic: boolean;
 }
 
+export interface WebDavSettings {
+  enabled: boolean;
+  serverUrl: string;
+  username: string;
+  password: string;
+  remoteDir: string;
+  allowInsecureTls: boolean;
+  encryptionPassword: string;
+  autoBackupEnabled: boolean;
+  autoBackupIntervalHours: number;
+  maxRemoteBackups: number;
+  lastBackupAt: string | null;
+  lastBackupStatus: string | null;
+  lastBackupError: string | null;
+}
+
+export interface WebDavTestResult {
+  ok: boolean;
+  remoteDir: string;
+  existingBackups: number;
+  message: string;
+}
+
+export interface WebDavBackupEntry {
+  fileName: string;
+  sourceApp: "desktop" | "android" | "home" | string;
+  encrypted: boolean;
+  sizeBytes: number;
+  lastModified: string | null;
+}
+
+export interface WebDavBackupResult {
+  fileName: string;
+  encrypted: boolean;
+  sizeBytes: number;
+  deletedOldCount: number;
+  uploadedAt: string;
+  retentionWarning: string | null;
+  dashboard: DashboardSnapshot;
+}
+
+export interface WebDavRestoreResult {
+  fileName: string;
+  sourceApp: string;
+  encrypted: boolean;
+  summary: PortableConfigImportSummary;
+  desktopSectionApplied: boolean;
+  dashboard: DashboardSnapshot;
+}
+
+export interface WebDavDeleteResult {
+  fileName: string;
+  deleted: boolean;
+}
+
 export interface AppSettings {
   protectionEnabled: boolean;
   general: GeneralSettings;
@@ -167,6 +324,7 @@ export interface AppSettings {
   browsingSecurity: BrowsingSecuritySettings;
   network: NetworkSettings;
   outboundProxy: OutboundProxySettings;
+  webdav: WebDavSettings;
   apps: ManagedApp[];
   extensions: UserScriptItem[];
 }
@@ -262,12 +420,14 @@ export interface DashboardSnapshot {
   activeSystemProxy: string | null;
   chainedUpstream: string | null;
   extensionIntegration: ExtensionIntegrationInfo;
+  windivertStatus: WinDivertStatus;
   engineLoading: boolean;
   totalAdRules: number;
   totalDnsRules: number;
   dnsCache: DnsCacheStats;
   stats24h: StatisticsBundle;
   isElevated: boolean;
+  autostartElevated: boolean;
   dataDir: string;
   pinnedHosts: string[];
 }
@@ -290,6 +450,8 @@ export interface FilterLogEvent {
   stealthActions: string[];
   bytesSaved: number;
   durationMs: number;
+  requestHeaders?: [string, string][];
+  responseHeaders?: [string, string][];
 }
 
 export interface TempBypassEntry {

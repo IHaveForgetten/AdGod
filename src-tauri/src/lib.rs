@@ -38,16 +38,147 @@ pub fn update_tray_visual(app: &AppHandle, protection_on: bool) {
     }
 }
 
-pub fn show_main_window(app: &AppHandle) {
+fn spawn_frontend_watchdog(app: AppHandle) {
+    let state = app.state::<AppState>().inner().clone();
+    let gen = state.bump_window_show_gen();
+    tauri::async_runtime::spawn(async move {
+        for attempt in 1..=2u8 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if state.current_window_show_gen() != gen || state.is_frontend_ready() {
+                return;
+            }
+            let Some(win) = app.get_webview_window("main") else {
+                return;
+            };
+            if win.is_visible().unwrap_or(false) {
+                tracing::warn!(
+                    "WebView2 frontend not ready after window show; reload attempt {attempt}/2"
+                );
+                let _ = win.reload();
+            } else {
+                return;
+            }
+        }
+    });
+}
+
+fn theme_to_dark_opt(theme: &config::models::ThemeMode) -> Option<bool> {
+    match theme {
+        config::models::ThemeMode::Dark => Some(true),
+        config::models::ThemeMode::Light => Some(false),
+        config::models::ThemeMode::System => None,
+    }
+}
+
+pub fn show_main_window_sync(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let settings = st.snapshot_settings();
+    let dark_opt = theme_to_dark_opt(&settings.general.theme);
+
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
+        win_window::refresh_window_attributes_on_show(&win, dark_opt);
+        let _ = win.emit("window-shown", true);
+        if !st.is_frontend_ready() {
+            spawn_frontend_watchdog(app.clone());
+        }
+        return;
     }
+
+    let Some(win_cfg) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .cloned()
+    else {
+        tracing::error!("Missing 'main' window configuration in tauri.conf.json");
+        return;
+    };
+
+    st.reset_frontend_ready();
+    match tauri::WebviewWindowBuilder::from_config(app, &win_cfg)
+        .and_then(|builder| builder.visible(false).build())
+    {
+        Ok(win) => {
+            win_window::apply_window_effects(&win, dark_opt);
+            let _ = win.show();
+            let _ = win.set_focus();
+            spawn_frontend_watchdog(app.clone());
+        }
+        Err(err) => {
+            tracing::error!("Failed to create main WebView2 window lazily: {err}");
+        }
+    }
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    let handle = app.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        show_main_window_sync(&handle);
+    }) {
+        tracing::warn!("Failed to dispatch show_main_window to main thread: {err}");
+    }
+}
+
+pub fn extract_home_import_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
+    for raw_arg in args.into_iter().skip(1) {
+        let mut s = raw_arg.trim();
+        if s.len() >= 2
+            && ((s.starts_with('"') && s.ends_with('"'))
+                || (s.starts_with('\'') && s.ends_with('\'')))
+        {
+            s = s[1..s.len() - 1].trim();
+        }
+        if s.len() >= 8 && s[..8].eq_ignore_ascii_case("adgod://") {
+            return Some(s.to_string());
+        }
+        if s.to_ascii_lowercase().ends_with(".adgod-home.json") {
+            let path = std::path::Path::new(s);
+            if path.is_file() {
+                if let Ok(content) = std::fs::read_to_string(path) {
+                    if !content.trim().is_empty() {
+                        return Some(content);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_configured_bridge_port() -> u16 {
+    let path = config::store::settings_path(&config::store::resolve_data_dir());
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(p) = val
+                .get("network")
+                .and_then(|n| n.get("bridgePort"))
+                .and_then(|p| p.as_u64())
+            {
+                if (1..=65535).contains(&p) {
+                    return p as u16;
+                }
+            }
+        }
+    }
+    18081
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Single-instance deep-link forwarding BEFORE initializing SQLite / proxy / window
+    let cli_home_import = extract_home_import_arg(std::env::args());
+    if let Some(ref raw_import) = cli_home_import {
+        let port = read_configured_bridge_port();
+        if bridge::forward_import_link_to_bridge(port, raw_import) {
+            return;
+        }
+    }
+
     // Install rustls ring crypto provider before any TLS operation
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -62,6 +193,18 @@ pub fn run() {
             panic!("{e}");
         }
     };
+
+    // Isolate WebView2 UserDataFolder by elevation level BEFORE initializing Tauri/WebView2
+    // so elevated Task Scheduler autostart never races or corrupts standard-user EBWebView ACLs.
+    let webview_dir = win_window::configure_webview2_user_data_folder(
+        &app_state.data_dir,
+        system::win_dns::is_elevated(),
+    );
+    tracing::info!("WebView2 user data folder: {}", webview_dir.display());
+
+    if let Some(raw_import) = cli_home_import {
+        app_state.set_pending_home_import(raw_import);
+    }
 
     // Recover from any abnormal exit that left Windows system proxy set
     win_proxy::recover_stale_proxy_on_startup(&app_state.data_dir);
@@ -86,18 +229,20 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
         .setup(move |app| {
-            // 1. Setup Windows 11 Mica & DWM rounded corners
-            if let Some(win) = app.get_webview_window("main") {
-                let settings = state_for_setup.snapshot_settings();
-                let dark_opt = match settings.general.theme {
-                    config::models::ThemeMode::Dark => Some(true),
-                    config::models::ThemeMode::Light => Some(false),
-                    config::models::ThemeMode::System => None,
-                };
-                win_window::apply_window_effects(&win, dark_opt);
-                if settings.general.start_minimized {
-                    let _ = win.hide();
-                }
+            // 1. Defer WebView2 creation on --minimized / start_minimized autostart so early
+            // Windows logon never stalls WebView2 composition into a blank white screen.
+            let launched_minimized =
+                std::env::args().any(|a| a.eq_ignore_ascii_case("--minimized"));
+            let init_settings = state_for_setup.snapshot_settings();
+            let has_pending_import = state_for_setup.get_pending_home_import().is_some();
+            if !win_window::should_start_hidden(
+                launched_minimized,
+                init_settings.general.start_minimized,
+                has_pending_import,
+            ) {
+                show_main_window_sync(app.handle());
+            } else {
+                tracing::info!("Starting minimized to tray; deferring main WebView2 creation");
             }
 
             // 2. Setup System Tray
@@ -172,24 +317,17 @@ pub fn run() {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let st = app_handle.state::<AppState>();
-                            let mut cfg = st.snapshot_settings();
-                            let proxy_url = crate::proxy::outbound::active_internal_proxy_url(&cfg);
-                            for sub in cfg.ad_blocker.subscriptions.iter_mut() {
-                                if sub.enabled && !sub.builtin {
-                                    let _ = engine::filter_updater::download_subscription(
-                                        sub,
-                                        &st.data_dir,
-                                        proxy_url.as_deref(),
-                                    )
-                                    .await;
-                                }
-                            }
-                            let _ = st.save_and_sync(cfg);
-                            let _ = app_handle.emit("filters-updated", true);
+                            let _ = commands::update_due_filters_shared(
+                                st.inner(),
+                                Some(&app_handle),
+                                true,
+                            )
+                            .await;
                         });
                     }
                     "quit" => {
                         let st = app.state::<AppState>();
+                        st.windivert.stop();
                         let _ = win_proxy::restore_system_proxy(&st.data_dir);
                         app.exit(0);
                     }
@@ -205,6 +343,15 @@ pub fn run() {
             let app_handle_for_bridge = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let cfg = startup_state.snapshot_settings();
+                let auto_on = cfg.general.autostart;
+                let is_wd = cfg.network.capture_mode == config::models::CaptureMode::WinDivert;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = system::win_protocol::register_adgod_url_protocol() {
+                        tracing::warn!("Failed to register adgod:// URL protocol: {e}");
+                    }
+                    system::win_autostart::sync_autostart_if_elevated(auto_on, is_wd);
+                })
+                .await;
                 if let Err(err) = startup_state
                     .bridge
                     .ensure_started(
@@ -219,25 +366,8 @@ pub fn run() {
                 if cfg.dns.enabled {
                     startup_state.dns.start_listener(cfg.dns.listen_port).await;
                 }
-                match startup_state
-                    .proxy
-                    .ensure_started(cfg.network.proxy_host.clone(), cfg.network.proxy_port)
-                    .await
-                {
-                    Ok(()) => {
-                        if cfg.protection_enabled && cfg.network.manage_system_proxy {
-                            let _ = win_proxy::enable_system_proxy(
-                                &startup_state.data_dir,
-                                &cfg.network.proxy_host,
-                                cfg.network.proxy_port,
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        tracing::error!("Startup proxy bind failed: {err}");
-                    }
-                }
-                // Initial anti-conflict local upstream proxy probe (detects Clash/FlClash/v2rayN even in non-system-proxy mode)
+                // Probe local upstream proxy (Clash/FlClash/v2rayN) BEFORE enabling capture mode
+                // so WinDivert immediately intercepts browsers talking to e.g. 127.0.0.1:7890
                 if cfg.outbound_proxy.auto_chain
                     && cfg.outbound_proxy.manual_proxy.trim().is_empty()
                 {
@@ -249,38 +379,127 @@ pub fn run() {
                     .await;
                     startup_state.update_detected_proxy_runtime(detected);
                 }
+                let cfg_fresh = startup_state.snapshot_settings();
+                match startup_state
+                    .proxy
+                    .ensure_started(cfg_fresh.network.proxy_host.clone(), cfg_fresh.network.proxy_port)
+                    .await
+                {
+                    Ok(()) => {
+                        if cfg_fresh.protection_enabled {
+                            if let Err(err) =
+                                commands::apply_capture_mode_for_settings(&startup_state, &cfg_fresh)
+                                    .await
+                            {
+                                tracing::warn!("Startup capture mode apply failed: {err}");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!("Startup proxy bind failed: {err}");
+                    }
+                }
             });
 
-            // 5. Anti-conflict upstream proxy watcher (every 5s, read-only against Windows registry)
+            // 5. Anti-conflict upstream proxy watcher (every 3s, read-only against Windows registry)
             let watch_state = state_for_setup.clone();
             let app_watch = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                     let cfg = watch_state.snapshot_settings();
                     if !cfg.outbound_proxy.auto_chain
                         || !cfg.outbound_proxy.manual_proxy.trim().is_empty()
                     {
                         continue;
                     }
-                    if let Some(ref cur) = cfg.outbound_proxy.auto_detected_proxy {
-                        if proxy::outbound::is_proxy_uri_listening(cur).await {
-                            continue;
+                    let dd = watch_state.data_dir.clone();
+                    let sh = cfg.network.proxy_host.clone();
+                    let sp = cfg.network.proxy_port;
+                    let ext = tokio::task::spawn_blocking(move || {
+                        system::win_proxy::detect_external_system_proxy(&dd, &sh, sp)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                    let next = if let Some(ref found) = ext {
+                        if proxy::outbound::is_proxy_uri_listening(found).await {
+                            Some(found.clone())
+                        } else {
+                            proxy::outbound::probe_common_local_ports(cfg.network.proxy_port).await
                         }
-                    }
-                    let next = proxy::outbound::detect_running_local_proxy(
-                        &watch_state.data_dir,
-                        &cfg.network.proxy_host,
-                        cfg.network.proxy_port,
-                    )
-                    .await;
+                    } else if let Some(ref cur) = cfg.outbound_proxy.auto_detected_proxy {
+                        if proxy::outbound::is_proxy_uri_listening(cur).await {
+                            Some(cur.clone())
+                        } else {
+                            proxy::outbound::probe_common_local_ports(cfg.network.proxy_port).await
+                        }
+                    } else {
+                        proxy::outbound::probe_common_local_ports(cfg.network.proxy_port).await
+                    };
+
                     if watch_state.update_detected_proxy_runtime(next) {
                         let _ = app_watch.emit("settings-synced", true);
+                        let fresh = watch_state.snapshot_settings();
+                        if fresh.protection_enabled
+                            && fresh.network.capture_mode == config::models::CaptureMode::WinDivert
+                            && proxy::outbound::resolve_loopback_upstream_port(&fresh)
+                                != watch_state.windivert.current_intercepted_proxy_port()
+                        {
+                            let _ = commands::apply_capture_mode_for_settings(&watch_state, &fresh)
+                                .await;
+                        }
                     }
                 }
             });
 
-            // 4. Batched filtering log & stats emitter (every 150ms)
+            // 5.5 Periodic background filter auto-updater (initial check after 45s, then every 15 min)
+            let upd_state = state_for_setup.clone();
+            let app_upd = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                loop {
+                    let _ =
+                        commands::update_due_filters_shared(&upd_state, Some(&app_upd), false).await;
+                    tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+                }
+            });
+
+            // 5.6 Periodic WebDAV auto-backup scheduler (initial check after 90s, then every 5 min)
+            let dav_state = state_for_setup.clone();
+            let app_dav = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(90)).await;
+                let mut last_error_attempt: Option<std::time::Instant> = None;
+                loop {
+                    let cfg = dav_state.snapshot_settings().webdav;
+                    let backoff_ok = last_error_attempt
+                        .map(|t| t.elapsed() >= Duration::from_secs(15 * 60))
+                        .unwrap_or(true);
+                    if backoff_ok && system::webdav::is_auto_backup_due(&cfg, chrono::Utc::now()) {
+                        match commands::run_webdav_backup_shared(&dav_state, Some(&app_dav)).await {
+                            Ok(outcome) => {
+                                last_error_attempt = None;
+                                tracing::info!(
+                                    "Scheduled WebDAV backup succeeded: {} ({} bytes)",
+                                    outcome.file_name,
+                                    outcome.size_bytes
+                                );
+                            }
+                            Err(err) => {
+                                if !err.starts_with("WEBDAV_BACKUP_BUSY:") {
+                                    last_error_attempt = Some(std::time::Instant::now());
+                                    tracing::warn!("Scheduled WebDAV backup failed: {err}");
+                                }
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+                }
+            });
+
+            // 6. Batched filtering log & stats emitter (every 150ms)
             let app_emit = app.handle().clone();
             let log_bus = state_for_setup.log_bus.clone();
             let stats_db = state_for_setup.stats_db.clone();
@@ -316,6 +535,7 @@ pub fn run() {
             commands::toggle_protection,
             commands::update_settings,
             commands::set_window_theme,
+            commands::mark_frontend_ready,
             commands::emergency_reset_proxy,
             commands::toggle_subscription,
             commands::add_subscription,
@@ -334,6 +554,19 @@ pub fn run() {
             commands::update_dns_settings,
             commands::test_dns_latency,
             commands::add_custom_dns_server,
+            commands::probe_adgod_home,
+            commands::get_pending_home_import,
+            commands::clear_pending_home_import,
+            commands::parse_home_import_payload,
+            commands::apply_home_import_profile,
+            commands::export_portable_config_v1,
+            commands::import_portable_config_v1,
+            commands::update_webdav_settings,
+            commands::test_webdav_connection,
+            commands::webdav_backup_now,
+            commands::webdav_list_backups,
+            commands::webdav_restore_backup,
+            commands::webdav_delete_backup,
             commands::clear_dns_cache,
             commands::get_dns_status,
             commands::apply_system_dns_port53,
@@ -361,6 +594,9 @@ pub fn run() {
             commands::update_outbound_proxy,
             commands::detect_local_proxy,
             commands::test_upstream_proxy,
+            commands::download_windivert_driver,
+            commands::relaunch_as_admin,
+            commands::configure_autostart,
             commands::open_local_path,
             commands::export_diagnostics,
         ])
@@ -369,6 +605,7 @@ pub fn run() {
 
     app.run(move |_handle, event| {
         if let RunEvent::Exit = event {
+            state_for_exit.windivert.stop();
             state_for_exit.bridge.stop();
             state_for_exit.proxy.stop();
             state_for_exit.dns.stop_listener();

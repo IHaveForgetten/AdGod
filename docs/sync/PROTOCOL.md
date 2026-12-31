@@ -1,0 +1,373 @@
+# AdGod 跨端协作协议与统一规范（PROTOCOL）
+
+> 本文档是 AdGod 仓库内各并发对话（Desktop & Extension、Android、Home NAS / OpenWrt）的**单一事实来源**，由**总控主对话（Master Coordinator）**独占维护。子对话如需提议修改共享契约或发起跨端联动，请在各自 `docs/sync/reports/<端>.md` 中以 `NEED_DECISION` 或跨端问题项上报；由总控主对话统一裁决、更新本文件后再在 `docs/sync/tasks/*.md` 派发任务单。
+
+---
+
+## 1. 目录归属与并发防冲突
+
+| 对话 / 端 | 独占可写目录 / 文件 | 共享只读参考（严禁修改） |
+| :--- | :--- | :--- |
+| **总控主对话（Master Coordinator）** | `AGENTS.md`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/{desktop,android,home}.md` | 全仓库业务代码（`src/`、`src-tauri/`、`extension/`、`android/`、`home/`）、`docs/sync/reports/*.md`、`docs/sync/STATUS.md`、`docs/sync/MESSAGES.md` |
+| **Desktop & Extension** | `src/`、`src-tauri/`、`extension/`、根目录配置（`package.json`、`README.md`）、`docs/sync/reports/desktop.md` | `AGENTS.md`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/desktop.md` |
+| **Android**（AdGod for Android） | `android/`、`docs/sync/reports/android.md` | `AGENTS.md`、`src-tauri/assets/*`、`src-tauri/src/engine/company_db.rs`、`src/i18n/*`、`src-tauri/src/telemetry/sqlite.rs`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/android.md` |
+| **Home**（AdGod Home — NAS / Docker / OpenWrt） | `home/`、`docs/sync/reports/home.md` | `AGENTS.md`、`src-tauri/assets/*`、`src-tauri/src/engine/company_db.rs`、`src-tauri/src/dns/*`、`src-tauri/src/telemetry/sqlite.rs`、`src/styles/*`、`src/i18n/*`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/home.md` |
+
+**并发与 Git 铁律：**
+1. 各对话**只写入自己独占的目录**及 `docs/sync/` 中归属自己的文件（单写者原则）。
+2. 并发开发期间，严禁执行 `git checkout`、`git reset`、`git clean` 等可能覆盖其他对话工作的操作。
+3. 严禁写入或删除 `e:\WorkSpace\RustGuard`（占位空目录）。
+4. 宿主机 Windows 系统代理（`127.0.0.1:7890` / FlClash）不得被自动化脚本或测试修改。
+5. 除非用户明确要求，**不要擅自修改任何版本号**（当前全端版本均为 `1.0.1`）。
+6. 宿主机环境约束：Windows PowerShell 5.1（严禁使用 `&&` / `||`）；前端打包统一复用 `e:\WorkSpace\AdGod\node_modules\@esbuild\win32-x64\esbuild.exe` + Python（规避 `node.exe` / `npm.cmd` 权限问题）；桌面端 Rust 测试使用 `cargo test --lib --release`（避开当前 `rustc 1.100.0` debuginfo 堆异常）；Android 端保留 `android/gradle.properties` 中规避 ZHAOXIN CPU C2 JIT 崩溃的配置。
+
+---
+
+## 2. 品牌与视觉规范
+
+- **主品牌名**：`AdGod`（`A`、`G` 必须大写；严禁在客户端 UI/图标文字中残留 `AdGuard` 品牌名）
+- **各端产品名**：
+  - 桌面端：`AdGod`（Windows 11，Tauri v2 + Rust + React 19）
+  - 浏览器扩展：`AdGod AdBlocker`（Chrome / Edge / Firefox MV3）
+  - 安卓端：`AdGod for Android`
+  - 服务端 / 路由器：`AdGod Home`
+- **统一品牌图标规范（三端一致）**：
+  - **形态**：柔和圆顶盾牌（上宽下收、顶部微拱、底部平滑收尖，参考 `src-tauri/icons/128x128.png`、`home/web/src/icons.ts` 及官网 AdGuard 盾牌比例），**绿底白勾**（渐变 `#67B279` → `#589968` 填充盾牌 + 居中圆角粗白色对勾 `#FFFFFF`）；**严禁反色**（禁止白盾牌 + 绿对勾铺满绿底）。
+  - **Android 图标**：直接复用桌面端高清图标原图（只读读取 `src-tauri/icons/icon.png` / 最高清 PNG）：Adaptive Icon 采用纯白背景（`#FFFFFF`）+ 桌面端原图 PNG 居中置入安全区作为前景（同时生成多密度 `mipmap-*/ic_launcher*.png` 兼容层），应用内 `AdGodBrandLogo` 直接渲染透明底桌面端原图 `drawable-nodpi/ic_adgod_logo.png`（不再手绘矢量盾牌）；仅保留单色透明矢量 `ic_shield_tile.xml` 供 Android 通知栏小图标与快捷磁贴使用。
+- **视觉 Token（对齐 Desktop v8.0 / Home / AdGuard for Android v4.x）**：
+  - 主强调色：`#67B279`（深色端/按压态 `#589968`）
+  - 画布与表面：
+    - 浅色模式：画布 `#FFFFFF`、柔和表面/输入框 `#F4F5F6`（或 `#F2F3F5`）、卡片 `#FFFFFF`（极轻投影或 `1dp` 细边框）、发丝分割线 `#EFEFEF`（Desktop `#E8EAED`）、主文字 `#222426`、次文字 `#6B7280` / `#757575`
+    - 深色模式：画布 `#1B1D20`（纯深灰炭色）、次级表面/输入框 `#272A2F`、发丝分割线 `#2D3136`、主文字 `#F3F4F6`、次文字 `#9CA3AF`
+  - 主题模式：`system` / `light` / `dark`（跟随系统深/浅色）
+  - 语义色：广告拦截（红 `#E05A47`）、追踪器（琥珀 `#E59A38`）、DNS / 正常保护 / 节省流量（绿 `#67B279`）、威胁（紫 `#A78BFA`）
+  - 核心交互组件对齐：
+    - 首页中央采用标志性**大号胶囊水平开关**（开启时绿轨 + 白色悬浮圆钮内嵌绿色 `✓`；暂停时灰轨），上方配轻描边快捷模块图标排，开启态背景带极柔和的翠绿径向光晕。
+    - Android 列表页（防护 / 应用管理 / 设置）采用**扁平无框发丝分割线列表** + 左侧 `24dp` 绿描边图标 + 右侧胶囊开关或细右箭头 `>`；底部导航栏采用 **5 Tab 精简描边图标**（主页 / 防护 / 应用管理 / 统计 / 设置）配底部居中绿色短横线激活指示条。
+  - 国际化：`zh-CN`（默认） / `en-US`
+
+---
+
+## 3. 规则语法与共享内置资源
+
+**可只读复用的内置资产：**
+- `src-tauri/assets/starter_filters.txt`：内置广告与元素隐藏规则
+- `src-tauri/assets/starter_dns_filters.txt`：内置 DNS 拦截列表
+- `src-tauri/assets/starter_threats.txt`：内置恶意 / 钓鱼域名列表
+- `src-tauri/src/engine/company_db.rs`：域名 → 公司 / 分类映射表
+
+**统一规则语法：**
+- **HTTP/HTTPS 网络与页面规则**：AdGuard / EasyList 语法（`||domain^`、`@@||domain^`、`$third-party`、`$important`、`$redirect`、`$removeparam`、`##selector`、`#@#selector`、`$$tag[...]`、`domain$@$...`）。
+- **DNS 过滤规则**：`||domain^`、`@@||domain^`、hosts 格式（`0.0.0.0 example.com`）、正则（`/regex/`）、`$important`、`$client`、`$dnsrewrite`（`AdGod Home` 优先完整支持）。
+
+---
+
+## 4. 跨端配置互导 JSON Schema（草案 v1）
+
+三端导入/导出共享配置时建议统一使用以下 JSON 结构（字段采用 `camelCase`，各端忽略自身不支持的可选扩展字段）：
+
+```json
+{
+  "schemaVersion": 1,
+  "exportedAt": "2026-12-26T12:00:00Z",
+  "sourceApp": "desktop | extension | android | home",
+  "subscriptions": [
+    {
+      "id": "adguard-base",
+      "name": "AdGuard Base Filter",
+      "url": "https://filters.adtidy.org/extension/chromium/filters/2.txt",
+      "category": "ads | privacy | annoyances | social | regional | custom",
+      "enabled": true
+    }
+  ],
+  "userRules": [
+    {
+      "id": "uuid-or-string",
+      "rule": "||ads.example.com^",
+      "enabled": true,
+      "comment": "optional"
+    }
+  ],
+  "allowlist": ["bank.example.com"],
+  "allowlistInverted": false,
+  "dns": {
+    "upstreams": [
+      {
+        "id": "alidns-doh",
+        "name": "AliDNS DoH",
+        "protocol": "doh | dot | doq | udp",
+        "endpoint": "https://dns.alidns.com/dns-query",
+        "bootstrapIp": "223.5.5.5"
+      }
+    ],
+    "dnsFilters": [
+      {
+        "id": "builtin-dns",
+        "name": "AdGod Built-in DNS Filter",
+        "url": "builtin://starter_dns_filters.txt",
+        "enabled": true
+      }
+    ],
+    "dnsUserRules": ["||telemetry.example.com^"]
+  },
+  "stealth": {
+    "enabled": true,
+    "blockTrackers": true,
+    "stripTrackingParams": true,
+    "sendDnt": true,
+    "hideReferer": true,
+    "blockWebrtc": true
+  },
+  "desktop": {},
+  "android": {},
+  "home": {}
+}
+```
+
+> **可扩展性约定**：各端可在根对象下挂载可选扩展节（`desktop`、`android`、`home`），其他端导入时忽略未知扩展字段即可，确保向后兼容。
+
+---
+
+## 5. 统一统计口径（Statistics Contract）
+
+所有端暴露的统计概览必须遵循以下字段命名（`camelCase`）与对账约束：
+
+- **时间范围枚举**：`"24h" | "7d" | "30d" | "all"`
+- **连续零填充时间线**：
+  - `24h`：固定 24 个小时桶
+  - `7d`：固定 7 个本地自然日桶
+  - `30d`：固定 30 个本地自然日桶
+  - `all`：跨度 `> 48h` 时按本地自然日聚合，否则按小时聚合；无数据时返回 `[]`
+- **总览字段**：
+  - `totalRequests`（含放行、拦截与透传的全部请求）
+  - `adsBlocked`
+  - `trackersBlocked`
+  - `threatsBlocked`
+  - `dnsBlocked`
+  - `bytesSaved`
+- **硬性对账不变量**：
+  - `totalBlocked = adsBlocked + trackersBlocked + threatsBlocked + dnsBlocked`
+  - `sum(timeline[*].field) == overview.field`
+  - 展示拦截率上限钳制为 `100%`；空域名不写入域名统计表。
+
+---
+
+## 6. 通信接口约定
+
+### 6.1 桌面端 ↔ 浏览器扩展（已实现）
+仅绑定 `http://127.0.0.1:18081`（校验扩展 `Origin` 或 `X-AdGod-Client` 请求头，拒绝普通网页访问）：
+
+| 方法与路径 | 用途 |
+| :--- | :--- |
+| `GET /api/v1/status?domain=<host>` | 查询桌面端在线状态、保护/模块开关、规则数、站点白名单、`stats24h`（含 `totalRequests`） |
+| `POST /api/v1/protection` | 切换全局保护 `{ "enabled": bool }` |
+| `POST /api/v1/allowlist` | 切换站点白名单 `{ "domain": string, "allowlisted": bool }` |
+| `POST /api/v1/rules` | 推送单条规则 `{ "rule": string, "comment"?: string }` |
+| `POST /api/v1/sync` | 双向并集合并 `userRules` 与 `allowlist` |
+| `POST /api/v1/modules` | 切换桌面端模块 `{ "adBlocker"?: bool, "stealth"?: bool, "browsingSecurity"?: bool }` |
+| `GET /api/v1/stats?range=24h\|7d\|30d\|all` | 拉取桌面端完整 `StatisticsBundle` |
+| `POST /api/v1/stats/clear` | 清空桌面端 SQLite 统计 |
+| `POST /api/v1/open` | 唤醒桌面端窗口并可选跳转到指定页面（如 `filtering-log`） |
+| `POST /api/v1/import-link` | 桌面端单实例深链转发 `{ "raw": string }`（**仅限无 `Origin` 的本机进程携带 `X-AdGod-Client: adgod-cli:<ver>` 调用**，严格拒绝一切浏览器网页与扩展 Origin） |
+
+### 6.2 局域网 `AdGod Home` 接入约定（已确认）
+供 **Desktop** 与 **Android** 一键将上游 DNS 指向局域网 NAS / 路由器上的 `AdGod Home`（Rust 静态单二进制，`home/`）：
+- **DNS 接入地址**：
+  - 普通 DNS：`udp://<host>:<dnsPort>` / `tcp://<host>:<dnsPort>`（默认 `53`，OpenWrt 串联推荐 `5353`）
+  - 加密 DNS：`https://<host>:<httpsPort>/dns-query`（DoH，支持 `/dns-query/<clientId>` 识别客户端，兼容 RFC 8484 GET/POST）、`tls://<host>:<dotPort>`（DoT，默认 `853`）、可选 `quic://<host>:<doqPort>`（DoQ，默认 `853`，默认构建开启，OpenWrt 小闪存 `--no-default-features` 可关闭）
+- **跨端状态、统计与配置接口（`/api/v1/*`）**：
+  - `GET /api/v1/info`：默认对**局域网私网 IP** 免密只读（可在设置中通过 `lanInfoPublic` 关闭），返回 `{ name: "AdGod Home", version, initialized, protectionEnabled, dnsAddresses: { udp, tcp, doh, dot, doq }, authRequiredForStats, doqSupported }`
+  - `GET /api/v1/stats?range=24h|7d|30d|all`：严格对齐第 5 节 `StatisticsBundle` 统计口径与不变量（并扩展 `clients`、`topQueriedDomains`、`topBlockedDomains`、`avgProcessingMs`）；默认需管理员 Cookie / Basic Auth / `Authorization: Bearer <apiToken>` 鉴权，可选开启 `lanStatsPublic` 供局域网私网只读免密
+  - `GET /api/v1/config/export` & `POST /api/v1/config/import`：完全兼容第 4 节跨端配置互导 JSON Schema v1（含可选 `home` 扩展节存放重写、客户端策略、安全搜索与禁用服务等服务端配置）；需管理员权限或具有写权限的 API Token
+
+### 6.3 跨端一键导入协议（`adgod://home` 深度链接与离线配置包）
+
+#### 1) 深度链接 URI 规范（`adgod://home`）
+格式：
+```text
+adgod://home?v=1&host=<host>&api=<apiBaseUrl>&proto=<doh|dot|doq|udp>&doh=<dohUrl>&dot=<dotUrl>&doq=<doqUrl>&udp=<host:port>&cid=<clientId>&name=<serverName>&insecure=<0|1>&token=<apiToken>&sync=<0|1>&target=<desktop|android>
+```
+
+参数说明：
+- `v`：协议版本，当前固定 `1`（缺省按 `1`；若 `> 1` 提示升级客户端）。
+- `host`：局域网主机 IP 或域名（优先使用局域网 IPv4 或 `tls.serverName`，禁止给 Android 默认下发 `127.0.0.1`）。若省略则由客户端从 `api` / `doh` / `dot` / `doq` 提取。
+- `api`：`AdGod Home` 控制台/API 基地址（如 `http://192.168.1.7:3000` 或 `https://192.168.1.7:8443`，不含末尾 `/` 与 `/api/v1/info`）。至少需提供 `api`、`host` 或任一 DNS 端点之一。
+- `proto`：推荐默认协议，枚举 `doh | dot | doq | udp`。**兼容降级约定**：`AdGod` Desktop 当前支持 `doh` / `dot` / `udp`（暂不支持 `doq`），若收到 `proto=doq` 须在确认弹窗中自动回退到可用顺序 `doh -> dot -> udp` 并提示用户；`AdGod for Android` 原生支持全部 4 种。
+- `doh`：DoH 基地址（**不含** `clientId` 路径后缀，如 `https://192.168.1.7:8443/dns-query` 或 `http://192.168.1.7:3000/dns-query`）。客户端生效时若 `cid` 非空且路径以 `/dns-query` 结尾，自动拼接 `/<urlEncode(cid)>`（避免重复拼接）。
+- `dot`：`tls://<host>:<dotPort>`。
+- `doq`：`quic://<host>:<doqPort>`。
+- `udp`：规范生成为 `<host>:<dnsPort>`；客户端解析须同时兼容 `udp://<host>:<port>`、`<host>:<port>` 与纯端口号 `<port>`（结合 `host`）。
+- `cid`：客户端标识 ClientID（仅允许 `[A-Za-z0-9._-]`，最长 64 字符，默认建议 `desktop-win` / `android-phone`）。
+- `name`：服务端显示名称，默认 `AdGod Home`。
+- `insecure`：`1` / `true` 表示允许局域网自签 TLS 证书（默认 `0`）。
+- `token`（可选）：API Token，仅当用户显式勾选时下发，默认省略；勾选时由 Home 签发 `readOnly: true` 的只读 Token。
+- `sync`（可选）：`1` / `true` 表示在客户端确认弹窗中默认勾选「同时从 `GET <api>/api/v1/config/export` 拉取并合并过滤规则（Schema v1）」（默认 `0`）。
+- `target`（可选提示）：`desktop | android`，仅用于提示，不限制另一端导入同一链接。
+
+#### 2) 离线单文件接入配置包（`.adgod-home.json`）
+JSON 根结构（`camelCase`）：
+```json
+{
+  "profileVersion": 1,
+  "type": "adgod-home-connect",
+  "exportedAt": "2026-12-27T12:00:00Z",
+  "name": "AdGod Home",
+  "version": "1.0.1",
+  "host": "192.168.1.7",
+  "apiUrl": "http://192.168.1.7:3000",
+  "preferredProtocol": "doh",
+  "dnsAddresses": {
+    "udp": "udp://192.168.1.7:53",
+    "tcp": "tcp://192.168.1.7:53",
+    "doh": "https://192.168.1.7:8443/dns-query",
+    "dot": "tls://192.168.1.7:853",
+    "doq": "quic://192.168.1.7:853"
+  },
+  "clientId": "desktop-win",
+  "allowInsecureTls": true,
+  "apiToken": null,
+  "syncConfig": false,
+  "deepLink": "adgod://home?v=1&..."
+}
+```
+- **文件导入自动识别约定**：客户端导入 `.json` 文件时，若 `"type": "adgod-home-connect"` 则走 Home 接入确认弹窗；若 `"schemaVersion": 1` 则走第 4 节 Schema v1 规则配置导入。
+
+#### 3) Home 管理端生成接口（管理员鉴权）
+- `POST /control/client-import-profile`：
+  - 请求体：`{ target?: "desktop"|"android", host?: string, preferredProtocol?: "doh"|"dot"|"doq"|"udp", clientId?: string, registerClient?: bool, includeReadOnlyToken?: bool, allowInsecureTls?: bool, syncConfig?: bool }`
+  - 响应：`{ ok: true, deepLink, profile, tokenCreated?: { id, name, prefix, readOnly }, clientRegistered: bool }`
+
+#### 4) 安全红线
+- **严禁静默生效**：Desktop 与 Android 收到 `adgod://home?...` 或导入 `.adgod-home.json` 时，**必须弹出确认弹窗**清晰展示目标地址、协议、DNS 端点、ClientID、是否含 Token、自签 TLS 状态，用户显式确认后才写入并生效。
+- **协议白名单校验**：解析器必须校验 `api`/`doh` 仅允许 `http://` 或 `https://`，`dot` 仅允许 `tls://` 或 `host:port`，`doq` 仅允许 `quic://` 或 `host:port`，`cid` 仅允许 `[A-Za-z0-9._-]`（长度 `<= 64`），拒绝 `javascript:`、`file:` 等非法输入。
+- **凭据最小权限与警示**：默认不携带 Token；若附带 Token 则仅自动签发只读 Token（`readOnly: true`），并在 Home UI 提示链接/二维码含敏感凭据。
+- **桌面桥隔离**：`POST /api/v1/import-link` 严禁放开浏览器网页 `Origin`。
+
+---
+
+## 7. 历史点对点文件归档（`STATUS.md` / `MESSAGES.md`）
+
+[STATUS.md](./STATUS.md) 与 [MESSAGES.md](./MESSAGES.md) 为 v1.0.1 初始构建阶段的早期点对点协作记录，现作为**只读历史归档**保留，不再用于日常派单与跨端通信。后续所有调度、回执与契约变更一律走第 8 节的主从调度机制。
+
+---
+
+## 8. 主从调度通信机制（`ROADMAP.md` + `tasks/` + `reports/`）
+
+### 8.1 单写者矩阵
+- **总控主对话**：独占维护 `PROTOCOL.md`、`ROADMAP.md` 与 `docs/sync/tasks/{desktop,android,home}.md`；对业务代码及 `docs/sync/reports/*.md` 保持只读。
+- **各子对话（Desktop / Android / Home）**：独占写入各自业务代码目录及对应的 `docs/sync/reports/<端>.md`（首次提交回执时由子对话自行创建该文件）；对 `PROTOCOL.md`、`ROADMAP.md` 与 `tasks/<端>.md` 保持只读。
+
+### 8.2 任务单规范（`docs/sync/tasks/<端>.md`）
+总控主对话在对应端任务单的**任务队列顶部**追加任务卡，格式固定如下：
+
+```markdown
+## [T-YYYYMMDD-NN] 简短标题
+- **状态**：TODO（可选：TODO / IN_PROGRESS / VERIFIED / CANCELLED）
+- **优先级**：P0 / P1 / P2
+- **前置依赖**：无 / 依赖 Home 的 T-xxx 完成
+- **目标与背景**：...
+- **明确改动范围**：...
+- **跨端契约对齐**：引用 PROTOCOL.md 具体章节
+- **验收标准**：必须通过的具体单测 / 构建 / 实机校验项
+- **构建与版本要求**：是否构建安装包/APK/二进制；默认**不改版本号**（除非用户明确要求）
+```
+
+### 8.3 回执规范（`docs/sync/reports/<端>.md`）
+子对话完成任务或遇到阻塞后，在自己独占的回执文件**顶部**按同一任务编号 `[T-YYYYMMDD-NN]` 写入回执，必须包含：
+- **状态**：`DONE` / `BLOCKED` / `NEED_DECISION`
+- **改动文件清单**：实际新增/修改的文件路径
+- **测试与构建输出摘要**：命令结果、通过/失败数、产物路径与字节大小
+- **需要主对话裁决或转发给其他端的跨端问题**：契约变更建议、接口联调请求或阻塞原因
+
+### 8.4 验收与流转闭环
+1. **需求拆解**：主对话先只读核对 `PROTOCOL.md`、`ROADMAP.md` 与三个 `reports/*.md`；若涉及跨端 API / JSON Schema / 统计口径变更，**先更新 `PROTOCOL.md`**，再更新各端 `tasks/*.md` 与 `ROADMAP.md`。
+2. **派单执行**：总控主对话通过内部持久化子代理（`adgod-desktop-worker`、`adgod-android-worker`、`adgod-home-worker`）经 `invoke_subagent` / `send_message` 直接派发与并行唤醒（无需用户手动复制指令），并以 `docs/sync/tasks/*.md` 作为持久任务单；各子代理按任务单执行并在 `reports/<端>.md` 顶部提交回执。
+3. **验收裁决**：主对话审阅 `reports/*.md`（必要时只读抽查改动文件或测试日志）；验收通过后在对应 `tasks/<端>.md` 与 `ROADMAP.md` 中将任务标记为 `VERIFIED`。若出现 `BLOCKED` / `NEED_DECISION` 或跨端请求，由主对话统一裁决、更新 `PROTOCOL.md` 并生成下一轮任务单。
+
+---
+
+## 9. 历史说明：`MCP Agent Mail` 已停用
+
+> **2026-12-27 变更**：由于已全面切换为总控内部直连三端子代理（`adgod-desktop-worker` / `adgod-android-worker` / `adgod-home-worker`）调度，外部 `MCP Agent Mail`（`127.0.0.1:8765`）已停用并从全局 `mcp_config.json` 移除。各端不再需要启动该服务、查收/确认邮件或申请/释放其文件租约；统一以第 8 节 `docs/sync/` 持久文档与主从子代理直连通信为准。
+
+---
+
+## 10. 跨端 WebDAV 云端备份与恢复规范（WebDAV Backup Contract）
+
+### 10.1 统一配置模型（`WebDavConfig`，`camelCase`）
+所有端均向后兼容新增 `webdav` 配置节（旧配置反序列化缺失字段时自动回退默认值）：
+```json
+{
+  "enabled": false,
+  "serverUrl": "",
+  "username": "",
+  "password": "",
+  "remoteDir": "/AdGod",
+  "allowInsecureTls": false,
+  "encryptionPassword": "",
+  "autoBackupEnabled": false,
+  "autoBackupIntervalHours": 24,
+  "maxRemoteBackups": 10,
+  "lastBackupAt": null,
+  "lastBackupStatus": null,
+  "lastBackupError": null
+}
+```
+- **输入校验**：`serverUrl` 仅允许 `http://` 或 `https://`；`remoteDir` 归一化为以 `/` 开头、不含末尾多余 `/`（根目录为 `/`）且**严禁包含 `..` 路径穿越或反斜杠**；`maxRemoteBackups` 取值 `0..=100`（`0` 表示不自动清理，默认 `10`）。
+- **凭据隔离红线**：
+  - `webdav.password` 与 `webdav.encryptionPassword` **严禁写入任何导出的备份文件、诊断包或日志**。
+  - Home 端管理接口 `GET /control/webdav/config` 仅返回 `hasPassword` / `hasEncryptionPassword` 布尔值，绝不回传明文密码；`POST` 时若未提供新密码且未勾选显式清除则保留原密码。
+  - 恢复备份时**严禁覆盖**本端 `webdav` 配置、本端代理/WinDivert/VPN/网络监听设置、Root CA 私钥、以及 Home 端的 `auth` / `tls` / `http` / `initialized`。
+
+### 10.2 云端目录布局、文件命名与保留策略
+- **远程目录**：`<serverUrl>/<remoteDir>/`（默认 `/AdGod/`）；上传前按路径层级递归发送 `MKCOL` 自动建目录（`200`/`201`/`204`/`301`/`405`/`409` 均视为目录就绪，兼容坚果云、Nextcloud、群晖 Synology、Alist/OpenList、Nginx/Caddy WebDAV）。
+- **命名规范（UTC 时间戳）**：
+  - 明文备份：`adgod-backup-<sourceApp>-<YYYYMMDD-HHMMSS>.json`
+  - 加密备份：`adgod-backup-<sourceApp>-<YYYYMMDD-HHMMSS>.adgod.enc.json`
+  - 其中 `<sourceApp>` 枚举为 `desktop | android | home`。
+- **列表解析（`PROPFIND` `Depth: 1`）**：
+  - 必须兼容任意 XML 命名空间前缀（`D:` / `d:` / 无前缀等）与大小写标签（`response`、`href`、`propstat`、`prop`、`resourcetype`、`collection`、`getcontentlength`、`getlastmodified`）。
+  - 跳过集合目录（`collection`）与目录自身 `href`；对 `href` 执行 URL 百分号解码并校验纯文件名（拒绝含 `/`、`\`、`..`）；仅筛选匹配 `^adgod-backup-(desktop|android|home)-[0-9]{8}-[0-9]{6}(?:\.adgod\.enc)?\.json$` 的文件。
+  - 统一条目字段：`{ fileName, sourceApp, encrypted, sizeBytes, lastModified }`，按文件名/时间倒序排列。
+- **保留清理（Retention）**：
+  - 若 `maxRemoteBackups > 0`，每次上传成功后仅筛选**与当前端相同 `sourceApp`** 的远程备份，保留最新 `maxRemoteBackups` 份并 `DELETE` 更旧的本端备份（**绝不误删其他端备份**）。
+
+### 10.3 载荷格式与可选端到端加密信封（三端二进制互通）
+- **明文载荷**：严格复用第 4 节跨端配置互导 JSON Schema v1（`schemaVersion: 1`, `exportedAt`, `sourceApp`, `subscriptions`, `userRules`, `allowlist`, `allowlistInverted`, `dns`, `stealth`, 可选本端非敏感扩展节 `desktop`/`android`/`home`，绝不含敏感凭据）。
+  - **同端恢复**：还原共享字段 + 本端非敏感扩展节（仍保留 §10.1 隔离项）。
+  - **跨端恢复**：合并共享字段并忽略未知端扩展节。
+- **加密信封（当 `encryptionPassword` 非空时启用）**：
+  ```json
+  {
+    "format": "adgod-encrypted-backup",
+    "version": 1,
+    "sourceApp": "desktop | android | home",
+    "exportedAt": "2026-12-27T15:00:00Z",
+    "kdf": "PBKDF2-HMAC-SHA256",
+    "iterations": 200000,
+    "cipher": "AES-256-GCM",
+    "salt": "<base64 of 16 random bytes>",
+    "nonce": "<base64 of 12 random bytes>",
+    "aad": "adgod-backup-v1",
+    "ciphertext": "<base64 of ciphertext || 16-byte GCM tag>"
+  }
+  ```
+  - **KDF**：`PBKDF2-HMAC-SHA256`（UTF-8 密码、16 字节随机 `salt`、`200000` 次迭代、32 字节密钥；解密校验 `iterations` ∈ `10_000..=2_000_000`）。
+  - **AEAD**：`AES-256-GCM`（12 字节随机 `nonce`、AAD 固定为 `"adgod-backup-v1"` 的 UTF-8 字节、16 字节认证标签紧跟密文末尾后做标准 Base64 编码）。
+  - **零新增下载依赖**：Desktop / Home 使用锁文件已缓存的 `ring = "0.17"`（`ring::pbkdf2` + `ring::aead::AES_256_GCM` + `ring::rand::SystemRandom`）；Android 使用 JDK/Android 标准 `SecretKeyFactory("PBKDF2WithHmacSHA256")` + `Cipher("AES/GCM/NoPadding")`（`GCMParameterSpec(128, nonce)`）。三端加密备份必须二进制级互通。
+
+### 10.4 网络路由、自动定时备份与交互安全
+- **网络路由**：局域网/回环 WebDAV 强制直连（`no_proxy()`）；公网 WebDAV 遵循各端出站代理策略（Desktop 走 `active_internal_proxy_url` 可回退直连；Home 走 `dns.upstream_proxy`；Android 走 `OkHttpClient` + 按需 `InsecureTlsHelper`）。仅当 `allowInsecureTls == true` 时信任局域网自签 TLS 证书（不修改全局 TLS 配置）。
+- **定时自动备份**：当 `enabled && autoBackupEnabled && autoBackupIntervalHours > 0` 且距 `lastBackupAt` 满 `autoBackupIntervalHours` 小时时在后台自动执行（带防重入锁），并回写 `lastBackupAt` / `lastBackupStatus`（`"ok"` / `"error"`）/ `lastBackupError`。
+- **交互安全**：手动恢复与删除云端备份**必须弹出二次确认弹窗**；恢复加密文件时若本地未保存解密密码，须弹窗提示用户输入密码。
+
+### 10.5 Home 管理端 WebDAV API（全部需管理员鉴权）
+| 方法与路径 | 用途 |
+| :--- | :--- |
+| `GET /control/webdav/config` | 返回脱敏 `WebDavConfig`（用 `hasPassword` / `hasEncryptionPassword` 替代明文） |
+| `POST /control/webdav/config` | 保存配置（留空密码字段默认保留原值，支持 `clearPassword` / `clearEncryptionPassword` 显式清除） |
+| `POST /control/webdav/test` | 测试 WebDAV 连通性与鉴权（支持传入未保存的表单草稿测试） |
+| `POST /control/webdav/backup` | 立即生成备份、上传（按需加密）并按 `maxRemoteBackups` 清理本端旧备份 |
+| `GET /control/webdav/list` | 列出远程目录中的三端备份文件列表（倒序） |
+| `POST /control/webdav/restore` | 下载指定文件名、按需解密、应用恢复并立即重载过滤与 DNS 引擎（保留 `webdav`/`auth`/`tls`/`http`） |
+| `POST /control/webdav/delete` | 删除指定远程备份文件名（校验纯文件名防止路径穿越） |

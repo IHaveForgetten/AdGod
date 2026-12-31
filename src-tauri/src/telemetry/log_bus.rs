@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-const MAX_LOG_ENTRIES: usize = 5000;
+const MAX_LOG_ENTRIES: usize = 2500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -36,6 +36,10 @@ pub struct FilterLogEvent {
     pub stealth_actions: Vec<String>,
     pub bytes_saved: u64,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub request_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub response_headers: Vec<(String, String)>,
 }
 
 impl FilterLogEvent {
@@ -75,7 +79,19 @@ impl FilterLogEvent {
             stealth_actions,
             bytes_saved,
             duration_ms,
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
         }
+    }
+
+    pub fn with_headers(
+        mut self,
+        request_headers: Vec<(String, String)>,
+        response_headers: Vec<(String, String)>,
+    ) -> Self {
+        self.request_headers = request_headers;
+        self.response_headers = response_headers;
+        self
     }
 }
 

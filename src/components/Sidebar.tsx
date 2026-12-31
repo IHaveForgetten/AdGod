@@ -7,7 +7,6 @@ import {
   Settings,
   RefreshCw,
   ChevronLeft,
-  ChevronRight,
 } from "lucide-react";
 import type { Dict } from "../i18n/zh-CN";
 import type { PageId } from "../types/ipc";
@@ -88,11 +87,9 @@ export function Sidebar({
             strokeLinejoin="round"
           />
         </svg>
-        {!collapsed && (
-          <span className="brand-wordmark" data-tauri-drag-region>
-            {dict.appName}
-          </span>
-        )}
+        <span className="brand-wordmark" aria-hidden={collapsed} data-tauri-drag-region>
+          {dict.appName}
+        </span>
       </div>
 
       <nav className="sidebar-nav">
@@ -108,8 +105,10 @@ export function Sidebar({
               title={collapsed ? item.label : undefined}
               onClick={() => onSelect(item.id)}
             >
-              <Icon size={19} strokeWidth={1.85} className="nav-icon" />
-              {!collapsed && <span className="nav-label">{item.label}</span>}
+              <Icon size={20} strokeWidth={1.85} className="nav-icon" />
+              <span className="nav-label" aria-hidden={collapsed}>
+                {item.label}
+              </span>
             </button>
           );
         })}
@@ -126,7 +125,9 @@ export function Sidebar({
             strokeWidth={1.85}
             className={`nav-icon${updating ? " spin" : ""}`}
           />
-          {!collapsed && <span className="nav-label">{dict.nav.checkUpdates}</span>}
+          <span className="nav-label" aria-hidden={collapsed}>
+            {dict.nav.checkUpdates}
+          </span>
         </button>
       </nav>
 
@@ -137,8 +138,10 @@ export function Sidebar({
         title={collapsed ? dict.nav.expand : dict.nav.hide}
         onClick={onToggleCollapse}
       >
-        {collapsed ? <ChevronRight size={17} /> : <ChevronLeft size={17} />}
-        {!collapsed && <span>{dict.nav.hide}</span>}
+        <ChevronLeft size={18} className="collapse-chevron" />
+        <span className="collapse-label" aria-hidden={collapsed}>
+          {dict.nav.hide}
+        </span>
       </button>
     </aside>
   );

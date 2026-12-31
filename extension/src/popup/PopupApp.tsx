@@ -164,13 +164,24 @@ export function PopupApp() {
     window.close();
   };
 
+  const stealthActive = isIntegrated
+    ? Boolean(desktopState?.stealthEnabled)
+    : settings.rulesets.stealth;
+  const securityActive = isIntegrated
+    ? Boolean(desktopState?.browsingSecurityEnabled)
+    : settings.rulesets.security;
+
   const toggleRuleset = async (key: "stealth" | "security") => {
-    const next: ExtensionSettings = {
-      ...settings,
-      rulesets: { ...settings.rulesets, [key]: !settings.rulesets[key] },
-    };
-    const res = await chrome.runtime.sendMessage({ type: "UPDATE_SETTINGS", settings: next });
-    if (res?.ok) setSettings(res.settings);
+    const nextEnabled = key === "stealth" ? !stealthActive : !securityActive;
+    const res = await chrome.runtime.sendMessage({
+      type: "TOGGLE_MODULE",
+      module: key,
+      enabled: nextEnabled,
+    });
+    if (res?.ok) {
+      setSettings(res.settings);
+      if (res.desktopState) setDesktopState(res.desktopState);
+    }
   };
 
   const grantHostPermission = () => {
@@ -351,42 +362,62 @@ export function PopupApp() {
             borderTop: "1px solid var(--border)",
           }}
         >
-          <div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{dict.pageBlocked}</div>
-            <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: "var(--accent)" }}>
-              {isIntegrated && desktopState?.stats24h
-                ? formatNumber(desktopState.stats24h.adsBlocked + desktopState.stats24h.trackersBlocked)
-                : formatNumber(tabStat.blocked)}
-            </div>
-            {isIntegrated && (
-              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                {dict.desktop.desktop24h}
+          {isIntegrated && desktopState?.stats24h ? (
+            <>
+              <div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {dict.desktop.desktopBlocked24h}
+                </div>
+                <div
+                  className="mono"
+                  style={{ fontSize: 18, fontWeight: 700, color: "var(--accent)" }}
+                >
+                  {formatNumber(desktopState.stats24h.totalBlocked)}
+                </div>
               </div>
-            )}
-          </div>
-          <div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{dict.totalBlocked}</div>
-            <div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
-              {isIntegrated && desktopState?.stats24h
-                ? formatNumber(desktopState.stats24h.totalBlocked)
-                : formatNumber(stats.totalBlocked)}
-            </div>
-            <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-              {dict.dataSaved}:{" "}
-              {formatBytes(
-                isIntegrated && desktopState?.stats24h
-                  ? desktopState.stats24h.bytesSaved
-                  : stats.bytesSaved
-              )}
-            </div>
-          </div>
+              <div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {dict.desktop.desktopRequests24h}
+                </div>
+                <div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
+                  {desktopState.stats24h.totalRequests !== undefined
+                    ? formatNumber(desktopState.stats24h.totalRequests)
+                    : "—"}
+                </div>
+                <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                  {dict.dataSaved}: {formatBytes(desktopState.stats24h.bytesSaved)}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{dict.pageBlocked}</div>
+                <div
+                  className="mono"
+                  style={{ fontSize: 18, fontWeight: 700, color: "var(--accent)" }}
+                >
+                  {formatNumber(tabStat.blocked)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{dict.totalBlocked}</div>
+                <div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
+                  {formatNumber(stats.totalBlocked)}
+                </div>
+                <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                  {dict.dataSaved}: {formatBytes(stats.bytesSaved)}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </section>
 
       <div className="row" style={{ marginBottom: 8 }}>
         <button
           type="button"
-          className={`btn btn-sm${settings.rulesets.stealth ? " btn-primary" : ""}`}
+          className={`btn btn-sm${stealthActive ? " btn-primary" : ""}`}
           style={{ flex: 1 }}
           onClick={() => toggleRuleset("stealth")}
         >
@@ -395,7 +426,7 @@ export function PopupApp() {
         </button>
         <button
           type="button"
-          className={`btn btn-sm${settings.rulesets.security ? " btn-primary" : ""}`}
+          className={`btn btn-sm${securityActive ? " btn-primary" : ""}`}
           style={{ flex: 1 }}
           onClick={() => toggleRuleset("security")}
         >

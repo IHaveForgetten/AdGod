@@ -1,0 +1,86 @@
+[package]
+name = "adgod-home"
+version = "1.0.1"
+description = "AdGod Home — High-performance DNS ad blocker & privacy server for NAS, Docker, and OpenWrt"
+authors = ["AdGod"]
+edition = "2021"
+
+[features]
+default = ["doq"]
+doq = ["dep:quinn"]
+
+[lib]
+name = "adgod_home"
+path = "src/lib.rs"
+
+[[bin]]
+name = "adgod-home"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+axum = { version = "0.8", features = ["json", "query", "tokio", "http1", "http2"] }
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full", "server-auto", "service", "tokio"] }
+http-body-util = "0.1"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "limit"] }
+
+tokio-rustls = "0.26"
+rustls = { version = "0.23", features = ["ring"] }
+rustls-pemfile = "2"
+rustls-pki-types = "1"
+webpki-roots = "0.26"
+rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
+quinn = { version = "0.11", optional = true }
+
+hickory-proto = "0.25"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "deflate", "json", "socks"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+argon2 = "0.5"
+ring = "0.17"
+rand = "0.8"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+
+arc-swap = "1.7"
+lru = "0.12"
+dashmap = "6"
+regex = "1.11"
+ipnet = { version = "2", features = ["serde"] }
+if-addrs = "0.13"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+url = "2.5"
+bytes = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+
+# Avoid rustc 1.100.0 Windows debuginfo=2 heap corruption (0xc0000374)
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = true
+
+[profile.openwrt]
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.release.package.adgod-home]
+opt-level = 2

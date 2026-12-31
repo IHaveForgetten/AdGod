@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AdGod</string>
+    <string name="app_full_name">AdGod for Android</string>
+    <string name="tile_label">AdGod</string>
+    <string name="notif_channel_name">AdGod Protection</string>
+    <string name="notif_protected_title">AdGod is protecting</string>
+    <string name="notif_paused_title">AdGod is paused</string>
+    <string name="notif_blocked_summary">Blocked %1$d requests in 24h</string>
+    <string name="notif_action_pause">Pause</string>
+    <string name="notif_action_resume">Resume</string>
+    <string name="notif_action_log">Log</string>
+
+    <string name="nav_home">Home</string>
+    <string name="nav_protection">Protection</string>
+    <string name="nav_stats">Statistics</string>
+    <string name="nav_settings">Settings</string>
+
+    <string name="status_protected">Protected</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_starting">Starting…</string>
+    <string name="status_hint_on">Local VPN and DNS filtering are active</string>
+    <string name="status_hint_off">Tap the shield to enable protection</string>
+    <string name="status_proxy_mode">Local proxy coexistence mode active</string>
+
+    <string name="stat_ads">Ads blocked</string>
+    <string name="stat_trackers">Trackers blocked</string>
+    <string name="stat_dns">DNS blocked</string>
+    <string name="stat_threats">Threats blocked</string>
+    <string name="stat_saved">Data saved</string>
+    <string name="stat_total_requests">Total requests</string>
+    <string name="stat_block_rate">Block rate</string>
+    <string name="stat_companies">Companies</string>
+    <string name="stat_apps">Apps</string>
+    <string name="stat_domains">Domains</string>
+
+    <string name="module_adblocker">Ad Blocker</string>
+    <string name="module_dns">DNS Protection</string>
+    <string name="module_stealth">Tracking Protection</string>
+    <string name="module_security">Browsing Security</string>
+    <string name="module_apps">App Management</string>
+    <string name="module_https">HTTPS Filtering</string>
+
+    <string name="filtering_log">Filtering Log</string>
+    <string name="action_block">Block</string>
+    <string name="action_allow">Allow</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_update_all">Update all</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_add">Add</string>
+    <string name="action_close">Close</string>
+</resources>

@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
   "name": "AdGod AdBlocker",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AdGuard-inspired Manifest V3 ad blocker, privacy shield, cosmetic element picker, and userscript manager for Firefox.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "adgod-adblocker@adgod.app",
-      "strict_min_version": "140.0",
+      "id": "adgod-adblocker-fb27136a@adgod.app",
+      "strict_min_version": "142.0",
       "data_collection_permissions": {
         "required": ["none"]
       }

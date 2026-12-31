@@ -54,6 +54,7 @@ pub struct ExtensionIntegrationInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeStats24h {
+    pub total_requests: u64,
     pub total_blocked: u64,
     pub ads_blocked: u64,
     pub trackers_blocked: u64,
@@ -130,6 +131,20 @@ struct SyncBody {
 #[serde(rename_all = "camelCase")]
 struct OpenBody {
     page: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModulesBody {
+    ad_blocker: Option<bool>,
+    stealth: Option<bool>,
+    browsing_security: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportLinkBody {
+    raw: String,
 }
 
 struct RunningBridge {
@@ -318,6 +333,7 @@ fn build_status_response(
         allowlist_count: cfg.ad_blocker.allowlist.len(),
         site_allowlisted,
         stats_24h: BridgeStats24h {
+            total_requests: ov.total_requests,
             total_blocked,
             ads_blocked: ov.ads_blocked,
             trackers_blocked: ov.trackers_blocked,
@@ -352,6 +368,71 @@ fn is_valid_client_header(value: &str) -> bool {
         || lower.starts_with("firefox:")
         || lower.starts_with("edge:")
         || lower.starts_with("adgod-test:")
+}
+
+fn is_cli_client_header(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.len() <= "adgod-cli:".len() {
+        return false;
+    }
+    trimmed[.."adgod-cli:".len()].eq_ignore_ascii_case("adgod-cli:")
+        && !trimmed["adgod-cli:".len()..].trim().is_empty()
+}
+
+fn validate_cli_import_security(method: &Method, headers: &HeaderMap) -> Result<(), &'static str> {
+    if let Some(host) = headers.get(HOST).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_host(host) {
+            return Err("Invalid Host header");
+        }
+    }
+    if headers.contains_key(ORIGIN) {
+        return Err("Origin header is strictly forbidden for /api/v1/import-link");
+    }
+    if *method != Method::POST {
+        return Err("Method not allowed");
+    }
+    let valid_cli = headers
+        .get("x-adgod-client")
+        .and_then(|v| v.to_str().ok())
+        .map(is_cli_client_header)
+        .unwrap_or(false);
+    if !valid_cli {
+        return Err("Missing or invalid adgod-cli X-AdGod-Client header");
+    }
+    Ok(())
+}
+
+pub fn forward_import_link_to_bridge(port: u16, raw: &str) -> bool {
+    use std::io::{Read, Write};
+    use std::net::TcpStream as StdTcpStream;
+
+    let addr: SocketAddr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = StdTcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+
+    let Ok(body) = serde_json::to_vec(&serde_json::json!({ "raw": raw })) else {
+        return false;
+    };
+    let req = format!(
+        "POST /api/v1/import-link HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-AdGod-Client: adgod-cli:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        env!("CARGO_PKG_VERSION"),
+        body.len()
+    );
+    if stream.write_all(req.as_bytes()).is_err() || stream.write_all(&body).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+
+    let mut resp = [0u8; 256];
+    let Ok(n) = stream.read(&mut resp) else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&resp[..n]);
+    let status_line = head.lines().next().unwrap_or("");
+    status_line.starts_with("HTTP/1.1 200") || status_line.starts_with("HTTP/1.0 200")
 }
 
 fn validate_request_security(
@@ -530,6 +611,41 @@ async fn handle_request(
     bridge_port: u16,
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
+    let path = req.uri().path().to_string();
+
+    if path == "/api/v1/import-link" {
+        if let Err(msg) = validate_cli_import_security(&method, req.headers()) {
+            let code = if msg == "Method not allowed" {
+                StatusCode::METHOD_NOT_ALLOWED
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            return error_response(code, msg, None);
+        }
+        let body: ImportLinkBody = match read_json_body(req).await {
+            Ok(b) => b,
+            Err(e) => return error_response(StatusCode::BAD_REQUEST, &e, None),
+        };
+        let parsed = match crate::dns::home_import::parse_home_import_payload(&body.raw) {
+            Ok(p) => p,
+            Err(e) => return error_response(StatusCode::BAD_REQUEST, &e, None),
+        };
+        state.set_pending_home_import(parsed.raw_payload.clone());
+        if let Some(ref handle) = app {
+            crate::show_main_window(handle);
+            let _ = handle.emit("adgod-home-import", &parsed.raw_payload);
+        }
+        return json_response(
+            StatusCode::OK,
+            &serde_json::json!({
+                "ok": true,
+                "name": parsed.name,
+                "effectiveProtocol": parsed.effective_protocol,
+            }),
+            None,
+        );
+    }
+
     let origin = match validate_request_security(&method, req.headers()) {
         Ok(orig) => orig,
         Err(msg) => return error_response(StatusCode::FORBIDDEN, msg, None),
@@ -544,7 +660,6 @@ async fn handle_request(
 
     record_client_heartbeat(&state, &app, req.headers());
 
-    let path = req.uri().path().to_string();
     let query = req.uri().query().map(|s| s.to_string());
 
     match (method, path.as_str()) {
@@ -552,6 +667,21 @@ async fn handle_request(
             let domain = query_param(query.as_deref(), "domain");
             let resp = build_status_response(&state, bridge_port, domain.as_deref());
             json_response(StatusCode::OK, &resp, origin_ref)
+        }
+        (Method::GET, "/api/v1/stats") => {
+            let range = query_param(query.as_deref(), "range")
+                .map(|r| r.to_ascii_lowercase())
+                .filter(|r| matches!(r.as_str(), "24h" | "7d" | "30d" | "all"))
+                .unwrap_or_else(|| "24h".to_string());
+            let bundle = state.stats_db.query_bundle(&range);
+            json_response(StatusCode::OK, &bundle, origin_ref)
+        }
+        (Method::POST, "/api/v1/stats/clear") => {
+            state.stats_db.clear();
+            if let Some(ref handle) = app {
+                let _ = handle.emit("stats-tick", true);
+            }
+            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }), origin_ref)
         }
         (Method::POST, "/api/v1/protection") => {
             let body: ToggleBody = match read_json_body(req).await {
@@ -777,6 +907,44 @@ async fn handle_request(
             }
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }), origin_ref)
         }
+        (Method::POST, "/api/v1/modules") => {
+            let body: ModulesBody = match read_json_body(req).await {
+                Ok(b) => b,
+                Err(e) => return error_response(StatusCode::BAD_REQUEST, &e, origin_ref),
+            };
+            let mut cfg = state.snapshot_settings();
+            let ad_changed = body.ad_blocker.is_some();
+            if let Some(v) = body.ad_blocker {
+                cfg.ad_blocker.enabled = v;
+            }
+            if let Some(v) = body.stealth {
+                cfg.stealth.enabled = v;
+            }
+            if let Some(v) = body.browsing_security {
+                cfg.browsing_security.enabled = v;
+            }
+            let st_save = state.clone();
+            let save_res = tokio::task::spawn_blocking(move || {
+                if ad_changed {
+                    st_save.save_and_sync(cfg)
+                } else {
+                    st_save.save_light(cfg, false)
+                }
+            })
+            .await
+            .map_err(|e| format!("Modules save task failed: {e}"))
+            .and_then(|r| r);
+            match save_res {
+                Ok(_) => {
+                    if let Some(ref handle) = app {
+                        let _ = handle.emit("settings-synced", true);
+                    }
+                    let resp = build_status_response(&state, bridge_port, None);
+                    json_response(StatusCode::OK, &resp, origin_ref)
+                }
+                Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e, origin_ref),
+            }
+        }
         _ => error_response(StatusCode::NOT_FOUND, "Not found", origin_ref),
     }
 }
@@ -807,6 +975,7 @@ mod tests {
         let dns = DnsService::new(&settings, &tmp, log_bus.clone(), stats_db.clone());
         let ca = CertificateAuthority::load_or_create(&tmp).unwrap();
         let upstream_direct = ProxyContext::build_direct_client(dns.clone());
+        let upstream_direct_h1 = ProxyContext::build_direct_client_h1(dns.clone());
         let settings_arc = Arc::new(RwLock::new(settings));
         let proxy_ctx = ProxyContext {
             data_dir: tmp.clone(),
@@ -817,6 +986,7 @@ mod tests {
             log_bus: log_bus.clone(),
             stats_db: stats_db.clone(),
             upstream_direct,
+            upstream_direct_h1,
             upstream_proxied: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
             pinned_bypass_hosts: Arc::new(DashSet::new()),
             tls_fail_counts: Arc::new(DashMap::new()),
@@ -833,8 +1003,14 @@ mod tests {
             ca: ca.clone(),
             proxy: ProxyServer::new(proxy_ctx.clone(), ca),
             proxy_ctx,
+            windivert: crate::proxy::windivert::WinDivertEngine::new(),
+            filters_updating: Arc::new(AtomicBool::new(false)),
+            webdav_backing_up: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(AtomicBool::new(false)),
+            window_show_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             bridge: BridgeServer::new(),
             connected_extensions: Arc::new(DashMap::new()),
+            pending_home_import: Arc::new(std::sync::Mutex::new(None)),
             log_bus,
             stats_db,
         };
@@ -1000,6 +1176,159 @@ mod tests {
         assert_eq!(rules_arr.len(), 3);
         let allow_arr = val["allowlist"].as_array().unwrap();
         assert_eq!(allow_arr.len(), 3);
+
+        // 6. Stats sync endpoints: totalRequests, /api/v1/stats, /api/v1/stats/clear
+        state.stats_db.record(
+            crate::telemetry::sqlite::StatKind::Allowed,
+            "Example",
+            "General",
+            "Browser",
+            "browser.exe",
+            "example.com",
+            0,
+        );
+        state.stats_db.record(
+            crate::telemetry::sqlite::StatKind::AdBlocked,
+            "AdNet",
+            "Advertising",
+            "Browser",
+            "browser.exe",
+            "ads.example.com",
+            4096,
+        );
+
+        let (status, _, body) = send_raw_http(
+            port,
+            "GET",
+            "/api/v1/status",
+            &[("X-AdGod-Client", "chrome:1.0.0:test-1")],
+            "",
+        )
+        .await;
+        assert_eq!(status, 200);
+        let val: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(val["stats24h"]["totalRequests"], 2);
+        assert_eq!(val["stats24h"]["totalBlocked"], 1);
+        assert_eq!(val["stats24h"]["adsBlocked"], 1);
+
+        let (status, _, body) = send_raw_http(
+            port,
+            "GET",
+            "/api/v1/stats?range=24h",
+            &[("X-AdGod-Client", "chrome:1.0.0:test-1")],
+            "",
+        )
+        .await;
+        assert_eq!(status, 200);
+        let val: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(val["range"], "24h");
+        assert_eq!(val["overview"]["totalRequests"], 2);
+        assert_eq!(val["overview"]["adsBlocked"], 1);
+        assert_eq!(val["overview"]["timeline"].as_array().unwrap().len(), 24);
+
+        let (status, _, body) = send_raw_http(
+            port,
+            "POST",
+            "/api/v1/stats/clear",
+            &[("X-AdGod-Client", "chrome:1.0.0:test-1")],
+            "",
+        )
+        .await;
+        assert_eq!(status, 200);
+        let val: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(val["ok"], true);
+        assert_eq!(state.stats_db.query_bundle("all").overview.total_requests, 0);
+
+        // 7. POST /api/v1/modules toggles stealth & browsingSecurity
+        let (status, _, body) = send_raw_http(
+            port,
+            "POST",
+            "/api/v1/modules",
+            &[("X-AdGod-Client", "chrome:1.0.0:test-1")],
+            r#"{"stealth":false,"browsingSecurity":false}"#,
+        )
+        .await;
+        assert_eq!(status, 200);
+        let val: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(val["stealthEnabled"], false);
+        assert_eq!(val["browsingSecurityEnabled"], false);
+        assert_eq!(val["adBlockerEnabled"], true);
+
+        state.bridge.stop();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn bridge_import_link_enforces_cli_only_and_forwards_cleanly() {
+        let (state, tmp) = make_test_state();
+        let port = state
+            .bridge
+            .ensure_started(0, state.clone(), None)
+            .await
+            .unwrap();
+        let valid_body = r#"{"raw":"adgod://home?v=1&host=192.168.1.7&proto=doh&doh=https://192.168.1.7:8443/dns-query"}"#;
+
+        // Reject any browser website or extension Origin
+        for origin in [
+            "https://evil.example",
+            "null",
+            "chrome-extension://abcdef",
+            "moz-extension://abcdef",
+            "edge-extension://abcdef",
+        ] {
+            let (status, head, _) = send_raw_http(
+                port,
+                "POST",
+                "/api/v1/import-link",
+                &[
+                    ("Origin", origin),
+                    ("X-AdGod-Client", "adgod-cli:1.0.1"),
+                ],
+                valid_body,
+            )
+            .await;
+            assert_eq!(status, 403, "expected 403 for Origin={origin}");
+            assert!(!head
+                .to_ascii_lowercase()
+                .contains("access-control-allow-origin"));
+        }
+
+        // Reject missing or non-CLI X-AdGod-Client header
+        let (status, _, _) =
+            send_raw_http(port, "POST", "/api/v1/import-link", &[], valid_body).await;
+        assert_eq!(status, 403);
+
+        let (status, _, _) = send_raw_http(
+            port,
+            "POST",
+            "/api/v1/import-link",
+            &[("X-AdGod-Client", "chrome:1.0.1:ext1")],
+            valid_body,
+        )
+        .await;
+        assert_eq!(status, 403);
+
+        // Reject invalid deep link payload with 400 without setting pending state
+        let (status, _, _) = send_raw_http(
+            port,
+            "POST",
+            "/api/v1/import-link",
+            &[("X-AdGod-Client", "adgod-cli:1.0.1")],
+            r#"{"raw":"javascript:alert(1)"}"#,
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(state.get_pending_home_import().is_none());
+
+        // Accept native local forwarding via forward_import_link_to_bridge (spawn_blocking)
+        let uri = "adgod://home?v=1&host=192.168.1.7&proto=doh&doh=https://192.168.1.7:8443/dns-query";
+        let uri_owned = uri.to_string();
+        let ok = tokio::task::spawn_blocking(move || forward_import_link_to_bridge(port, &uri_owned))
+            .await
+            .unwrap();
+        assert!(ok);
+        assert_eq!(state.get_pending_home_import().as_deref(), Some(uri));
+        assert!(state.connected_extensions.is_empty());
 
         state.bridge.stop();
         let _ = std::fs::remove_dir_all(&tmp);

@@ -49,6 +49,7 @@ function isThirdPartyUrl(rawUrl: string, hostname: string): boolean {
 function forceHideElement(el: Element): void {
   if (isExtensionOwned(el)) return;
   if (el instanceof HTMLElement || el instanceof SVGElement) {
+    el.setAttribute("data-adgod-ext-hidden", "1");
     if (el.style.getPropertyValue("display") !== "none" || el.style.getPropertyPriority("display") !== "important") {
       el.style.setProperty("display", "none", "important");
     }
@@ -163,16 +164,44 @@ function disconnectShieldObserver(): void {
   activeEnforcedSelectors = [];
 }
 
+function restoreHiddenElements(): void {
+  disconnectShieldObserver();
+  document.getElementById(STYLE_ID)?.remove();
+  document.getElementById(WEBRTC_GUARD_ID)?.remove();
+  document.querySelectorAll("[data-adgod-ext-hidden]").forEach((el) => {
+    if (el instanceof HTMLElement || el instanceof SVGElement) {
+      el.style.removeProperty("display");
+      el.style.removeProperty("visibility");
+      el.style.removeProperty("pointer-events");
+      el.style.removeProperty("opacity");
+    }
+    el.removeAttribute("data-adgod-ext-hidden");
+  });
+}
+
 async function applyCosmeticStyles(): Promise<void> {
   try {
-    const settings = await getSettings();
     const existing = document.getElementById(STYLE_ID);
     const hostname = location.hostname;
     activeHostname = hostname;
 
-    if (!settings.protectionEnabled || isDomainAllowlisted(hostname, settings)) {
-      if (existing) existing.remove();
-      disconnectShieldObserver();
+    let settings = await getSettings();
+    let enabled = settings.protectionEnabled && !isDomainAllowlisted(hostname, settings);
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "GET_COSMETIC_STATE",
+        hostname,
+      });
+      if (res?.ok) {
+        enabled = Boolean(res.enabled);
+        if (res.settings) settings = res.settings;
+      }
+    } catch {
+      // fallback to local settings only if background worker is unavailable
+    }
+
+    if (!enabled) {
+      restoreHiddenElements();
       return;
     }
 

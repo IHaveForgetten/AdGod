@@ -15,7 +15,7 @@ impl Default for ThemeMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GeneralSettings {
     pub theme: ThemeMode,
     pub language: String,
@@ -23,6 +23,8 @@ pub struct GeneralSettings {
     pub close_to_tray: bool,
     pub auto_update_filters_hours: u32,
     pub start_minimized: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for GeneralSettings {
@@ -34,6 +36,7 @@ impl Default for GeneralSettings {
             close_to_tray: true,
             auto_update_filters_hours: 12,
             start_minimized: false,
+            onboarding_completed: false,
         }
     }
 }
@@ -271,6 +274,8 @@ pub struct DnsServerPreset {
     pub bootstrap_ip: Option<String>,
     pub custom: bool,
     pub last_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,6 +323,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("94.140.14.14".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
                 DnsServerPreset {
                     id: "adguard-dot".into(),
@@ -329,6 +335,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("94.140.14.14".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
                 DnsServerPreset {
                     id: "alidns-doh".into(),
@@ -340,6 +347,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("223.5.5.5".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
                 DnsServerPreset {
                     id: "dnspod-doh".into(),
@@ -351,6 +359,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("119.29.29.29".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
                 DnsServerPreset {
                     id: "cloudflare-doh".into(),
@@ -362,6 +371,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("1.1.1.1".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
                 DnsServerPreset {
                     id: "quad9-doh".into(),
@@ -373,6 +383,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("9.9.9.9".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
                 DnsServerPreset {
                     id: "google-doh".into(),
@@ -384,6 +395,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("8.8.8.8".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
                 DnsServerPreset {
                     id: "alidns-udp".into(),
@@ -395,6 +407,7 @@ impl Default for DnsSettings {
                     bootstrap_ip: Some("223.5.5.5".into()),
                     custom: false,
                     last_latency_ms: None,
+                    allow_insecure_tls: false,
                 },
             ],
             blocking_mode: DnsBlockingMode::ZeroIp,
@@ -444,6 +457,27 @@ fn default_bridge_port() -> u16 {
     18081
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureMode {
+    SystemProxy,
+    WinDivert,
+}
+
+impl Default for CaptureMode {
+    fn default() -> Self {
+        CaptureMode::SystemProxy
+    }
+}
+
+fn default_transparent_http_port() -> u16 {
+    18082
+}
+
+fn default_transparent_https_port() -> u16 {
+    18083
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetworkSettings {
@@ -459,6 +493,16 @@ pub struct NetworkSettings {
     pub https_browsers_only: bool,
     #[serde(default = "default_true")]
     pub use_builtin_https_exclusions: bool,
+    #[serde(default)]
+    pub capture_mode: CaptureMode,
+    #[serde(default = "default_true")]
+    pub windivert_block_quic: bool,
+    #[serde(default = "default_true")]
+    pub windivert_redirect_tcp: bool,
+    #[serde(default = "default_transparent_http_port")]
+    pub transparent_http_port: u16,
+    #[serde(default = "default_transparent_https_port")]
+    pub transparent_https_port: u16,
 }
 
 impl Default for NetworkSettings {
@@ -483,6 +527,11 @@ impl Default for NetworkSettings {
             bypass_pinned_certs: true,
             https_browsers_only: true,
             use_builtin_https_exclusions: true,
+            capture_mode: CaptureMode::SystemProxy,
+            windivert_block_quic: true,
+            windivert_redirect_tcp: true,
+            transparent_http_port: 18082,
+            transparent_https_port: 18083,
         }
     }
 }
@@ -554,6 +603,59 @@ impl Default for OutboundProxySettings {
     }
 }
 
+fn default_webdav_remote_dir() -> String {
+    "/AdGod".into()
+}
+
+fn default_webdav_interval_hours() -> u32 {
+    24
+}
+
+fn default_webdav_max_backups() -> u32 {
+    10
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebDavSettings {
+    pub enabled: bool,
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default = "default_webdav_remote_dir")]
+    pub remote_dir: String,
+    pub allow_insecure_tls: bool,
+    pub encryption_password: String,
+    pub auto_backup_enabled: bool,
+    #[serde(default = "default_webdav_interval_hours")]
+    pub auto_backup_interval_hours: u32,
+    #[serde(default = "default_webdav_max_backups")]
+    pub max_remote_backups: u32,
+    pub last_backup_at: Option<String>,
+    pub last_backup_status: Option<String>,
+    pub last_backup_error: Option<String>,
+}
+
+impl Default for WebDavSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            remote_dir: default_webdav_remote_dir(),
+            allow_insecure_tls: false,
+            encryption_password: String::new(),
+            auto_backup_enabled: false,
+            auto_backup_interval_hours: default_webdav_interval_hours(),
+            max_remote_backups: default_webdav_max_backups(),
+            last_backup_at: None,
+            last_backup_status: None,
+            last_backup_error: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -565,6 +667,8 @@ pub struct AppSettings {
     pub browsing_security: BrowsingSecuritySettings,
     pub network: NetworkSettings,
     pub outbound_proxy: OutboundProxySettings,
+    #[serde(default)]
+    pub webdav: WebDavSettings,
     pub apps: Vec<ManagedApp>,
     pub extensions: Vec<UserScriptItem>,
 }
@@ -580,8 +684,52 @@ impl Default for AppSettings {
             browsing_security: BrowsingSecuritySettings::default(),
             network: NetworkSettings::default(),
             outbound_proxy: OutboundProxySettings::default(),
+            webdav: WebDavSettings::default(),
             apps: vec![],
             extensions: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_general_settings_defaults_onboarding_completed_false_and_round_trips() {
+        let legacy_json = r#"{
+            "theme": "dark",
+            "language": "en-US",
+            "autostart": true,
+            "closeToTray": true,
+            "autoUpdateFiltersHours": 24,
+            "startMinimized": false
+        }"#;
+        let parsed: GeneralSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed.onboarding_completed);
+        assert_eq!(parsed.theme, ThemeMode::Dark);
+        assert_eq!(parsed.language, "en-US");
+        assert!(parsed.autostart);
+
+        let mut updated = parsed;
+        updated.onboarding_completed = true;
+        let serialized = serde_json::to_string(&updated).unwrap();
+        assert!(serialized.contains("\"onboardingCompleted\":true"));
+        let reparsed: GeneralSettings = serde_json::from_str(&serialized).unwrap();
+        assert!(reparsed.onboarding_completed);
+    }
+
+    #[test]
+    fn legacy_app_settings_defaults_webdav_fields() {
+        let legacy = r#"{"protectionEnabled": true}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.protection_enabled);
+        assert!(!parsed.webdav.enabled);
+        assert_eq!(parsed.webdav.remote_dir, "/AdGod");
+        assert_eq!(parsed.webdav.auto_backup_interval_hours, 24);
+        assert_eq!(parsed.webdav.max_remote_backups, 10);
+        assert!(parsed.webdav.last_backup_at.is_none());
+        assert!(parsed.webdav.last_backup_status.is_none());
+        assert!(parsed.webdav.last_backup_error.is_none());
     }
 }

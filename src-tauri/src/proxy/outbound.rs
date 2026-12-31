@@ -105,7 +105,11 @@ pub fn is_lan_or_loopback(host: &str) -> bool {
         .trim_end_matches('.')
         .trim_matches(['[', ']'])
         .to_ascii_lowercase();
-    if clean == "localhost" || clean.ends_with(".local") || clean.ends_with(".lan") {
+    if clean == "localhost"
+        || clean.ends_with(".localhost")
+        || clean.ends_with(".local")
+        || clean.ends_with(".lan")
+    {
         return true;
     }
     if let Ok(ip) = clean.parse::<IpAddr>() {
@@ -146,6 +150,22 @@ pub fn resolve_active_target(settings: &AppSettings) -> Option<OutboundTarget> {
         return None;
     }
     Some(candidate)
+}
+
+/// If the active outbound proxy runs on localhost/loopback (e.g. FlClash at 127.0.0.1:7890)
+/// on a different port than AdGod itself, return its port so WinDivert can transparently
+/// intercept browsers configured to talk to that local proxy port.
+pub fn resolve_loopback_upstream_port(settings: &AppSettings) -> Option<u16> {
+    let target = resolve_active_target(settings)?;
+    if target.port == 0 || target.port == settings.network.proxy_port {
+        return None;
+    }
+    let h = target.host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+        Some(target.port)
+    } else {
+        None
+    }
 }
 
 pub fn should_use_proxy(host: &str, settings: &AppSettings) -> bool {

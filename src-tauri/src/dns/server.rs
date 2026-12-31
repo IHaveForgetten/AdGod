@@ -276,6 +276,15 @@ impl DnsService {
                     0,
                     dur,
                 ));
+                self.stats_db.record(
+                    StatKind::Allowed,
+                    &company,
+                    &category,
+                    "System DNS",
+                    "",
+                    &domain,
+                    0,
+                );
                 return Some(cached);
             }
         }
@@ -307,6 +316,15 @@ impl DnsService {
                     0,
                     dur,
                 ));
+                self.stats_db.record(
+                    StatKind::Allowed,
+                    &company,
+                    &category,
+                    "System DNS",
+                    "",
+                    &domain,
+                    0,
+                );
                 Some(resp_wire)
             }
             Err(err) => {

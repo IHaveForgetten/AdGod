@@ -1,6 +1,7 @@
 import { getOrCreateClientId } from "../shared/storage";
 import type {
   DesktopIntegrationMode,
+  DesktopStatisticsBundle,
   DesktopStats24h,
   UserRule,
 } from "../shared/types";
@@ -183,4 +184,49 @@ export async function openDesktopPage(
     body: JSON.stringify({ page: page ?? null }),
   });
   return Boolean(res?.ok);
+}
+
+export async function fetchDesktopStats(
+  port: number,
+  mode: DesktopIntegrationMode,
+  range: "24h" | "7d" | "30d" | "all" = "24h"
+): Promise<DesktopStatisticsBundle | null> {
+  return fetchBridgeJson<DesktopStatisticsBundle>(
+    port,
+    mode,
+    `/api/v1/stats?range=${encodeURIComponent(range)}`,
+    {},
+    4000
+  );
+}
+
+export async function clearDesktopStats(
+  port: number,
+  mode: DesktopIntegrationMode
+): Promise<boolean> {
+  const res = await fetchBridgeJson<{ ok: boolean }>(
+    port,
+    mode,
+    "/api/v1/stats/clear",
+    { method: "POST" },
+    4000
+  );
+  return Boolean(res?.ok);
+}
+
+export async function setDesktopModules(
+  port: number,
+  mode: DesktopIntegrationMode,
+  patch: { adBlocker?: boolean; stealth?: boolean; browsingSecurity?: boolean }
+): Promise<BridgeStatusApiResponse | null> {
+  return fetchBridgeJson<BridgeStatusApiResponse>(
+    port,
+    mode,
+    "/api/v1/modules",
+    {
+      method: "POST",
+      body: JSON.stringify(patch),
+    },
+    4000
+  );
 }

@@ -8,12 +8,13 @@ use crate::dns::filter::STARTER_DNS_FILTERS;
 use crate::proxy::ca::CertificateAuthority;
 use crate::proxy::handler::ProxyContext;
 use crate::proxy::mitm::ProxyServer;
+use crate::proxy::windivert::WinDivertEngine;
 use crate::telemetry::log_bus::LogBus;
 use crate::telemetry::sqlite::StatsDb;
 use chrono::Utc;
 use dashmap::{DashMap, DashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tauri::Emitter;
 
@@ -28,8 +29,14 @@ pub struct AppState {
     pub ca: CertificateAuthority,
     pub proxy: ProxyServer,
     pub proxy_ctx: ProxyContext,
+    pub windivert: WinDivertEngine,
+    pub filters_updating: Arc<AtomicBool>,
+    pub webdav_backing_up: Arc<AtomicBool>,
+    pub frontend_ready: Arc<AtomicBool>,
+    pub window_show_gen: Arc<AtomicU64>,
     pub bridge: BridgeServer,
     pub connected_extensions: Arc<DashMap<String, ConnectedExtensionInfo>>,
+    pub pending_home_import: Arc<std::sync::Mutex<Option<String>>>,
     pub log_bus: LogBus,
     pub stats_db: StatsDb,
 }
@@ -80,6 +87,7 @@ impl AppState {
         let dns = DnsService::new(&settings, &data_dir, log_bus.clone(), stats_db.clone());
         let ca = CertificateAuthority::load_or_create(&data_dir)?;
         let upstream_direct = ProxyContext::build_direct_client(dns.clone());
+        let upstream_direct_h1 = ProxyContext::build_direct_client_h1(dns.clone());
         let upstream_proxied = Arc::new(arc_swap::ArcSwap::from_pointee(
             ProxyContext::build_proxied_client(&settings),
         ));
@@ -113,6 +121,7 @@ impl AppState {
             log_bus: log_bus.clone(),
             stats_db: stats_db.clone(),
             upstream_direct,
+            upstream_direct_h1,
             upstream_proxied,
             pinned_bypass_hosts,
             tls_fail_counts: Arc::new(DashMap::new()),
@@ -120,8 +129,14 @@ impl AppState {
             discovered_apps,
         };
         let proxy = ProxyServer::new(proxy_ctx.clone(), ca.clone());
+        let windivert = WinDivertEngine::new();
+        let filters_updating = Arc::new(AtomicBool::new(false));
+        let webdav_backing_up = Arc::new(AtomicBool::new(false));
+        let frontend_ready = Arc::new(AtomicBool::new(false));
+        let window_show_gen = Arc::new(AtomicU64::new(0));
         let bridge = BridgeServer::new();
         let connected_extensions = Arc::new(DashMap::new());
+        let pending_home_import = Arc::new(std::sync::Mutex::new(None));
 
         Ok(Self {
             data_dir,
@@ -133,11 +148,56 @@ impl AppState {
             ca,
             proxy,
             proxy_ctx,
+            windivert,
+            filters_updating,
+            webdav_backing_up,
+            frontend_ready,
+            window_show_gen,
             bridge,
             connected_extensions,
+            pending_home_import,
             log_bus,
             stats_db,
         })
+    }
+
+    pub fn set_pending_home_import(&self, raw: String) {
+        if let Ok(mut guard) = self.pending_home_import.lock() {
+            *guard = Some(raw);
+        }
+    }
+
+    pub fn get_pending_home_import(&self) -> Option<String> {
+        self.pending_home_import
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub fn clear_pending_home_import(&self) {
+        if let Ok(mut guard) = self.pending_home_import.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn mark_frontend_ready(&self) {
+        self.frontend_ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reset_frontend_ready(&self) {
+        self.frontend_ready.store(false, Ordering::SeqCst);
+    }
+
+    pub fn is_frontend_ready(&self) -> bool {
+        self.frontend_ready.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_window_show_gen(&self) -> u64 {
+        self.window_show_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn current_window_show_gen(&self) -> u64 {
+        self.window_show_gen.load(Ordering::SeqCst)
     }
 
     /// Update the auto-detected upstream proxy in memory & rebuild HTTP client ONLY when it changes.
@@ -327,6 +387,7 @@ mod tests {
         let dns = DnsService::new(&settings, &tmp, log_bus.clone(), stats_db.clone());
         let ca = CertificateAuthority::load_or_create(&tmp).unwrap();
         let upstream_direct = ProxyContext::build_direct_client(dns.clone());
+        let upstream_direct_h1 = ProxyContext::build_direct_client_h1(dns.clone());
         let settings_arc = Arc::new(RwLock::new(settings.clone()));
         let proxy_ctx = ProxyContext {
             data_dir: tmp.clone(),
@@ -337,6 +398,7 @@ mod tests {
             log_bus: log_bus.clone(),
             stats_db: stats_db.clone(),
             upstream_direct,
+            upstream_direct_h1,
             upstream_proxied: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
             pinned_bypass_hosts: Arc::new(DashSet::new()),
             tls_fail_counts: Arc::new(DashMap::new()),
@@ -353,8 +415,14 @@ mod tests {
             ca: ca.clone(),
             proxy: ProxyServer::new(proxy_ctx.clone(), ca),
             proxy_ctx,
+            windivert: WinDivertEngine::new(),
+            filters_updating: Arc::new(AtomicBool::new(false)),
+            webdav_backing_up: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(AtomicBool::new(false)),
+            window_show_gen: Arc::new(AtomicU64::new(0)),
             bridge: BridgeServer::new(),
             connected_extensions: Arc::new(DashMap::new()),
+            pending_home_import: Arc::new(std::sync::Mutex::new(None)),
             log_bus,
             stats_db,
         };
