@@ -18,19 +18,22 @@ COPY assets ./assets
 COPY src ./src
 COPY --from=frontend /src/web/dist ./web/dist
 
-ENV RUSTFLAGS="-C target-feature=+crt-static"
-RUN if [ -n "$CARGO_FEATURES" ]; then \
-      cargo build --release --locked --no-default-features --features "$CARGO_FEATURES"; \
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
+RUN TARGET="$(rustc -vV | sed -n 's/^host: //p')" && \
+    if [ -n "$CARGO_FEATURES" ]; then \
+      cargo build --release --locked --target "$TARGET" --no-default-features --features "$CARGO_FEATURES"; \
     else \
-      cargo build --release --locked; \
-    fi
+      cargo build --release --locked --target "$TARGET"; \
+    fi && \
+    cp "target/${TARGET}/release/adgod-home" /tmp/adgod-home
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata curl \
  && mkdir -p /opt/adgod-home/work /opt/adgod-home/conf
 
-COPY --from=builder /src/target/release/adgod-home /usr/local/bin/adgod-home
+COPY --from=builder /tmp/adgod-home /usr/local/bin/adgod-home
 
 ENV TZ=Asia/Shanghai
 

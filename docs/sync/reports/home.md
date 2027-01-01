@@ -6,6 +6,17 @@
 
 ---
 
+## [2027-01-01 17:12] Task ID: T-20270101-05 (CI 热修复) | 状态: DONE
+
+- **问题根因**：GitHub Actions Run `53077010328` 中 `home/docker/Dockerfile` 全局设置 `ENV RUSTFLAGS="-C target-feature=+crt-static"` 且未传 `--target`，导致 Cargo 对宿主 proc-macro（`asn1-rs-derive v0.5.1`）应用 `+crt-static` 失败。
+- **改动文件**：仅修改 `home/docker/Dockerfile`（不改 Rust 源码与版本号 `1.0.2`，未重编 `adgod-home.exe`）：
+  - 移除全局 `ENV RUSTFLAGS`，改为目标级 `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS` 与 `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS` 仅对目标二进制启用 `+crt-static`。
+  - `RUN` 步骤通过 `TARGET="$(rustc -vV | sed -n 's/^host: //p')"` 显式向 `cargo build` 传递 `--target "$TARGET"`，并复制 `target/${TARGET}/release/adgod-home` 至 `/tmp/adgod-home`。
+  - Stage 3 改为 `COPY --from=builder /tmp/adgod-home /usr/local/bin/adgod-home`。
+- **校验**：`home/docker/Dockerfile` 确认严格 Unix LF（`CR=0`）。
+
+---
+
 ## [2027-01-01 15:01] Task ID: T-20270101-05 | 状态: DONE
 
 - **版本**：已按用户明确指令升级至 **`1.0.2`**（全量对齐 `PROTOCOL.md` v1.0.2 与五端规范；零新增外部 crate，`--offline --locked` 全绿）
