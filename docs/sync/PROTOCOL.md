@@ -371,3 +371,209 @@ JSON 根结构（`camelCase`）：
 | `GET /control/webdav/list` | 列出远程目录中的三端备份文件列表（倒序） |
 | `POST /control/webdav/restore` | 下载指定文件名、按需解密、应用恢复并立即重载过滤与 DNS 引擎（保留 `webdav`/`auth`/`tls`/`http`） |
 | `POST /control/webdav/delete` | 删除指定远程备份文件名（校验纯文件名防止路径穿越） |
+
+---
+
+## 11. 跨端 WebDAV 双向智能同步规范（WebDAV Smart Sync Contract）
+
+> 本节在 §10「WebDAV 历史快照备份与恢复」基础上扩展**三端双向智能同步**能力：与 §10 共用 WebDAV 服务器连接、鉴权、代理路由、自签 TLS 与端到端加密信封，但采用独立共享同步文件，与历史快照备份/恢复/保留清理 100% 互不干扰。
+
+### 11.1 配置扩展（向后兼容挂载于 `WebDavConfig` / `WebDavSettings`，`camelCase`）
+所有端向后兼容新增以下字段（旧配置缺失时自动使用默认值）：
+```json
+{
+  "syncEnabled": false,
+  "syncIntervalMinutes": 15,
+  "syncDeviceId": "",
+  "syncScope": {
+    "subscriptions": true,
+    "userRules": true,
+    "allowlist": true,
+    "dnsFilters": true,
+    "dnsUserRules": true,
+    "dnsUpstreams": false,
+    "stealth": true
+  },
+  "lastSyncAt": null,
+  "lastSyncStatus": null,
+  "lastSyncError": null,
+  "lastSyncRevision": 0,
+  "lastSyncEtag": null
+}
+```
+- **`syncEnabled`**：控制是否启用**后台自动双向同步**（定时轮询 + 本地变更防抖）；即使为 `false`，只要已配置 `serverUrl`，用户仍可随时点击「立即同步」执行手动双向同步。
+- **`syncIntervalMinutes`**：后台定时同步间隔，默认 `15`，有效范围 `5..=1440` 分钟。
+- **`syncDeviceId`**：本机稳定设备标识（首次同步/初始化时若为空自动生成 `<sourceApp>-<8位随机hex>` 并持久化）；仅作冲突 tie-breaker 与溯源，**严禁导出至备份或诊断包**。
+- **`syncScope`**：按类别勾选同步范围；其中 `dnsUpstreams` **默认 `false`**（避免 Desktop/Android 指向局域网 `AdGod Home` 时与 Home 上游形成 DNS 环路，允许用户显式勾选）。
+
+### 11.2 远程共享同步文件与加密防分叉规则
+- **文件路径**：位于 `<serverUrl>/<remoteDir>/` 下（上传前按 §10.2 递归 `MKCOL`）：
+  - 明文同步文件：`adgod-sync-state.json`
+  - 加密同步文件：`adgod-sync-state.adgod.enc.json`（完全复用 §10.3 `EncryptedBackupEnvelope`：`PBKDF2-HMAC-SHA256` `200000` 迭代 + `AES-256-GCM` AAD `"adgod-backup-v1"`，三端二进制级互通）
+- 两个文件名均不匹配 §10.2 `BACKUP_FILE_REGEX`，绝不会出现在历史快照列表或被 `maxRemoteBackups` 误删。
+- **加密探测与防分叉红线**：
+  - **本地有加密密码（或本次同步传入一次性密码）**：优先 `GET adgod-sync-state.adgod.enc.json`；若远端 `404`，再探测 `adgod-sync-state.json`（若存在则拉取合并，随后将合并结果加密 `PUT` 至 `adgod-sync-state.adgod.enc.json`，**仅在加密 `PUT` 成功后**尝试 `DELETE` 旧明文 `adgod-sync-state.json` 防止分叉）。
+  - **本地无加密密码且未传入密码**：须先探测 `adgod-sync-state.adgod.enc.json`；若远端已存在加密同步文件，**严禁静默另建明文分叉**，必须返回缺密错误（Desktop 返回 `ENCRYPTED_PASSWORD_REQUIRED:` 前缀，Home 返回 `needsPassword: true`，Android 弹窗要求输入加密密码）。
+
+### 11.3 同步文档 Schema（`SyncStateDocument`，`syncVersion: 1`，`camelCase`）
+```json
+{
+  "format": "adgod-sync-state",
+  "syncVersion": 1,
+  "revision": 12,
+  "updatedAt": "2026-12-31T16:00:00.000Z",
+  "updatedBy": "desktop-a1b2c3d4",
+  "sourceApp": "desktop",
+  "tombstoneRetentionDays": 90,
+  "sections": {
+    "subscriptions": {
+      "items": {
+        "<canonicalKey>": {
+          "value": { "id": "adguard-base", "name": "AdGuard Base", "url": "https://...", "category": "ads", "enabled": true },
+          "updatedAt": "2026-12-31T16:00:00.000Z",
+          "updatedBy": "desktop-a1b2c3d4",
+          "deleted": false
+        }
+      }
+    },
+    "userRules": {
+      "items": {
+        "<canonicalKey>": {
+          "value": { "id": "rule-1", "rule": "||ads.example.com^", "enabled": true, "comment": null },
+          "updatedAt": "2026-12-31T16:00:00.000Z",
+          "updatedBy": "android-9f8e7d6c",
+          "deleted": false
+        }
+      }
+    },
+    "allowlist": {
+      "items": {
+        "bank.example.com": {
+          "value": "bank.example.com",
+          "updatedAt": "2026-12-31T16:00:00.000Z",
+          "updatedBy": "desktop-a1b2c3d4",
+          "deleted": false
+        }
+      },
+      "inverted": { "value": false, "updatedAt": "2026-12-31T16:00:00.000Z", "updatedBy": "desktop-a1b2c3d4" }
+    },
+    "dnsFilters": {
+      "items": {
+        "<canonicalKey>": {
+          "value": { "id": "builtin-dns", "name": "AdGod Built-in DNS Filter", "url": "builtin://starter_dns_filters.txt", "enabled": true },
+          "updatedAt": "2026-12-31T16:00:00.000Z",
+          "updatedBy": "home-11223344",
+          "deleted": false
+        }
+      }
+    },
+    "dnsUserRules": {
+      "items": {
+        "||telemetry.example.com^": {
+          "value": "||telemetry.example.com^",
+          "updatedAt": "2026-12-31T16:00:00.000Z",
+          "updatedBy": "home-11223344",
+          "deleted": false
+        }
+      }
+    },
+    "dnsUpstreams": {
+      "items": {
+        "<canonicalKey>": {
+          "value": { "id": "alidns-doh", "name": "AliDNS DoH", "protocol": "doh", "endpoint": "https://dns.alidns.com/dns-query", "bootstrapIp": "223.5.5.5" },
+          "updatedAt": "2026-12-31T16:00:00.000Z",
+          "updatedBy": "desktop-a1b2c3d4",
+          "deleted": false
+        }
+      }
+    },
+    "stealth": {
+      "enabled": { "value": true, "updatedAt": "2026-12-31T16:00:00.000Z", "updatedBy": "desktop-a1b2c3d4" },
+      "blockTrackers": { "value": true, "updatedAt": "...", "updatedBy": "..." },
+      "stripTrackingParams": { "value": true, "updatedAt": "...", "updatedBy": "..." },
+      "sendDnt": { "value": true, "updatedAt": "...", "updatedBy": "..." },
+      "hideReferer": { "value": true, "updatedAt": "...", "updatedBy": "..." },
+      "blockWebrtc": { "value": true, "updatedAt": "...", "updatedBy": "..." }
+    }
+  }
+}
+```
+- **统一时间戳格式**：强制 UTC 定宽毫秒 RFC3339 `YYYY-MM-DDTHH:MM:SS.sssZ`，保证三端按字符串字典序比较严格等价于时间顺序。
+- **规范键（`canonicalKey`）计算规则（三端必须完全一致）**：
+  - `subscriptions`：`url.trim().toLowerCase()`（若 `url` 为空则为 `id:${id.trim().toLowerCase()}`）
+  - `userRules`：`rule.trim()`（保留大小写以兼容正则/CSS 选择器）
+  - `allowlist`：`domain.trim().toLowerCase()`
+  - `dnsFilters`：`url.trim().toLowerCase()`（若 `url` 为空则为 `id:${id.trim().toLowerCase()}`）
+  - `dnsUserRules`：`rule.trim()`
+  - `dnsUpstreams`：`${protocol.trim().toLowerCase()}|${endpoint.trim()}`
+
+### 11.4 三方基线 + LWW-Element-Set 智能合并与墓碑算法
+各端在私有数据目录维护本地同步基线文件 `webdav_sync_baseline.json`（不写入备份/诊断包），包含：
+`{ remoteFingerprint: "<normalizedServerUrl>|<normalizedRemoteDir>", state: SyncStateDocument }`。
+当 `remoteFingerprint` 与当前目标不一致（切换服务器或目录）时，自动视为 `baseline = null`。
+
+1. **生成本端增量状态 `localState`**（仅针对本端可写且 `syncScope` 勾选的分区）：
+   - **首次同步（`baseline == null`）**：
+     - 若 `remote == null`（云端初始化）：所有本地项与标量盖戳 `(now, deviceId)`。
+     - 若 `remote != null`（新设备加入，**防复活规则**）：
+       - 列表项中凡在 `remote` 已存在（无论存活或墓碑 `deleted == true`）的 key，及所有标量字段，本地初始值盖戳 `"1970-01-01T00:00:01.000Z"`（确保云端现有状态与历史墓碑胜出，绝不因新设备自带默认列表而复活已删项）；
+       - 仅存在于本端且 `remote` 完全无记录的自定义项，盖戳 `(now, deviceId)` 并入云端并集。
+   - **常规增量同步（`baseline != null`）**：
+     - 本地新增（基线无记录或基线为 `deleted: true`）：`{ value, updatedAt: now, updatedBy: deviceId, deleted: false }`。
+     - 本地仍存在且规范值等于基线值：原样沿用基线的 `(updatedAt, updatedBy, deleted: false)`。
+     - 本地仍存在但规范值发生变化（如 `enabled` / `name` / `comment` 变更）：`{ value, updatedAt: now, updatedBy: deviceId, deleted: false }`。
+     - 基线存活（`deleted: false`）但本地已删除：**生成墓碑** `{ value: baseline.value, updatedAt: now, updatedBy: deviceId, deleted: true }`。
+     - 基线已为墓碑且本地仍不存在：沿用基线墓碑。
+     - 标量字段：值未变沿用基线时间戳；值已变则以 `(now, deviceId)` 更新。
+2. **确定性 CRDT 合并 `merge(localState, remote)`**：
+   - 列表项按键取并集；同键按 `(updatedAt, updatedBy)` 字典序较大者胜出（若完全相等则 `deleted == true` 胜出）。
+   - 标量按 `(updatedAt, updatedBy)` 较大者胜出（`null` 视为最小）。
+   - **未勾选或平台不支持的分区**：必须**原样透传 `remote` 分区数据**，严禁清空或产生墓碑。
+   - **墓碑回收（GC）**：合并后清理 `deleted == true` 且距 `now` 超过 `tombstoneRetentionDays`（默认 `90` 天）的墓碑。
+3. **内置条目保护与幂等优化**：
+   - 若远端对内置订阅/内置 DNS 过滤器（`url` 以 `builtin://` 开头或本地标记 `builtin == true`）产生墓碑，本端落地时不得破坏内置定义，降级为 `enabled = false`。
+   - 若 `remote != null` 且合并后 `sections` 与 `remote.sections` 规范等价（无实质差异），**跳过远程 `PUT`**（节省带宽与 NAS/OpenWrt 闪存擦写）。
+   - 若有差异则 `revision = (remote?.revision ?? 0) + 1`，写入 `updatedAt = now`、`updatedBy = deviceId`、`sourceApp` 并 `PUT`；若本端配置有拉取变更则持久化并立即热重载过滤/DNS 引擎；最后保存本地 `webdav_sync_baseline.json`。
+
+### 11.5 三端能力矩阵与隔离红线
+| 同步分区 | Desktop | Android | Home |
+| :--- | :--- | :--- | :--- |
+| `subscriptions` | 双向读写 | 双向读写 | 原样透传云端（不修改、不生墓碑） |
+| `userRules` | 双向读写 | 双向读写 | 原样透传云端（不修改、不生墓碑） |
+| `allowlist`（含 `inverted`） | 双向读写 | 双向读写 | **只读拉取落地**（`syncScope.allowlist && !inverted` 时写入 `filtering.synced_allowlist` 并编译为 `@@||domain^`，不污染 `user_rules`；上传时原样透传云端 `sections.allowlist`） |
+| `dnsFilters` | 双向读写 | 双向读写 | 双向读写（`filtering.filters`） |
+| `dnsUserRules` | 双向读写 | 双向读写 | 双向读写（`filtering.user_rules`） |
+| `dnsUpstreams`（默认关） | 双向读写（本地仅应用 `doh`/`dot`/`udp`，云端原样保留 `doq`） | 双向读写（全协议） | 双向读写（`dns.upstream_dns`） |
+| `stealth` | 双向读写 | 双向读写 | 原样透传云端（不修改、不生墓碑） |
+
+- **隔离红线**：严禁同步或覆盖 `webdav`（含凭据与 `sync*` 配置）、代理/WinDivert/VPN/监听端口、Android 应用级防火墙策略、Root CA、Home 的 `auth`/`tls`/`http`/`initialized`/`clients`/`rewrites`/`blocked_services`。
+
+### 11.6 乐观并发、后台调度与各端接口
+- **乐观并发（`ETag` / `If-Match`）**：`GET` 同步文件时记录响应 `ETag`；`PUT` 时若远端原本存在且具备 `ETag`，附带 `If-Match: <etag>`；若收到 `412 Precondition Failed`，自动重新 `GET` → 重新合并 → 重试 `PUT`（最多重试 1 次）；若服务端不支持条件头返回 `501`，降级无条件 `PUT` 一次。单次下载上限同 §10（Home 16 MB / Desktop & Android 32 MB）。
+- **调度与防重入**：与自动快照备份共用同一 WebDAV 防重入锁；开启 `enabled && syncEnabled` 时支持：① 后台周期同步（间隔 `syncIntervalMinutes` 分钟，普通错误退避 5 分钟，缺密码错误退避 15 分钟）；② 本地受同步配置变更后防抖 `10–15` 秒自动同步。
+- **统一同步结果结构 `WebDavSyncResult`（`camelCase`）**：
+  ```json
+  {
+    "ok": true,
+    "revision": 12,
+    "encrypted": true,
+    "uploaded": true,
+    "appliedLocal": true,
+    "pulledChanges": 3,
+    "pushedChanges": 1,
+    "tombstonesPruned": 0,
+    "syncedAt": "2026-12-31T16:00:00.000Z",
+    "remoteFileName": "adgod-sync-state.adgod.enc.json",
+    "needsPassword": false,
+    "error": null
+  }
+  ```
+- **Desktop Tauri 命令**：
+  - 扩展 `update_webdav_settings` 支持全部 `sync*` 字段；
+  - 新增 `webdav_sync_now(encryption_password: Option<String>) -> Result<WebDavSyncResult, String>`；
+  - 新增 `webdav_reset_sync_baseline() -> Result<(), String>`。
+- **Home 管理端 API（全部需管理员鉴权）**：
+  - 扩展 `GET /control/webdav/config` 与 `POST /control/webdav/config` 含全部 `sync*` 字段（保持密码脱敏）；
+  - 新增 `POST /control/webdav/sync`（请求体 `{ encryptionPassword?: string }`，返回 `WebDavSyncResult`，缺密/错密返回 `needsPassword: true`）；
+  - 新增 `POST /control/webdav/sync/reset`（清空本地基线与 `lastSyncRevision`/`lastSyncEtag`，不触碰远端文件）。
+- **Android 接口**：`:core-model` 实现纯函数 `WebDavSyncEngine` 与模型，`:core-net` 实现 `WebDavSyncClient`（含 `ETag`/`If-Match` 与 `412` 重试），`:app` 集成定时与防抖自动同步及 `WebDavBackupSection.kt` 完整 UI。

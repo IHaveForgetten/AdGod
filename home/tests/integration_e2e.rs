@@ -444,6 +444,9 @@ struct MockWebDavStore {
     expected_auth: String,
     dirs: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    etag_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    etags: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    inject_412_once: std::sync::Arc<std::sync::Mutex<Option<(String, Vec<u8>)>>>,
 }
 
 async fn mock_webdav_handler(
@@ -483,24 +486,58 @@ async fn mock_webdav_handler(
             if !store.dirs.lock().unwrap().contains(parent) {
                 return (StatusCode::CONFLICT, "Parent directory missing").into_response();
             }
+            let if_match = req
+                .headers()
+                .get(header::IF_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string());
+            if let Some((inject_path, inject_bytes)) = store.inject_412_once.lock().unwrap().take() {
+                let seq = store.etag_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let next_etag = format!("\"v{seq}\"");
+                store.files.lock().unwrap().insert(inject_path.clone(), inject_bytes);
+                store.etags.lock().unwrap().insert(inject_path, next_etag);
+                return (StatusCode::PRECONDITION_FAILED, "Precondition Failed").into_response();
+            }
+            if let Some(expected) = if_match {
+                let cur = store.etags.lock().unwrap().get(&norm).cloned();
+                if cur.as_deref() != Some(expected.as_str()) {
+                    return (StatusCode::PRECONDITION_FAILED, "ETag mismatch").into_response();
+                }
+            }
             let body = req.into_body().collect().await.unwrap().to_bytes().to_vec();
-            store.files.lock().unwrap().insert(norm, body);
-            (StatusCode::CREATED, "").into_response()
+            let seq = store.etag_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let new_etag = format!("\"v{seq}\"");
+            store.files.lock().unwrap().insert(norm.clone(), body);
+            store.etags.lock().unwrap().insert(norm, new_etag.clone());
+            (StatusCode::CREATED, [(header::ETAG, new_etag)], "").into_response()
         }
         "GET" => {
             let files = store.files.lock().unwrap();
             match files.get(&norm) {
-                Some(data) => (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, "application/json")],
-                    data.clone(),
-                )
-                    .into_response(),
+                Some(data) => {
+                    let etag = store
+                        .etags
+                        .lock()
+                        .unwrap()
+                        .get(&norm)
+                        .cloned()
+                        .unwrap_or_else(|| "\"v0\"".to_string());
+                    (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, "application/json".to_string()),
+                            (header::ETAG, etag),
+                        ],
+                        data.clone(),
+                    )
+                        .into_response()
+                }
                 None => (StatusCode::NOT_FOUND, "Not Found").into_response(),
             }
         }
         "DELETE" => {
             let mut files = store.files.lock().unwrap();
+            store.etags.lock().unwrap().remove(&norm);
             if files.remove(&norm).is_some() {
                 (StatusCode::NO_CONTENT, "").into_response()
             } else {
@@ -578,6 +615,9 @@ async fn webdav_backup_restore_end_to_end() {
         expected_auth: format!("Basic {}", B64.encode("davuser:DavSecret!99")),
         dirs: std::sync::Arc::new(std::sync::Mutex::new(initial_dirs)),
         files: std::sync::Arc::new(std::sync::Mutex::new(initial_files)),
+        etag_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        etags: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        inject_412_once: std::sync::Arc::new(std::sync::Mutex::new(None)),
     };
     let dav_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dav_port = dav_listener.local_addr().unwrap().port();
@@ -1053,6 +1093,516 @@ async fn webdav_backup_restore_end_to_end() {
         .unwrap();
     assert_eq!(del_ok.status(), StatusCode::OK);
     assert!(!dav_store.files.lock().unwrap().contains_key(&format!("/dav/AdGod/{enc_name}")));
+
+    // Cleanup
+    dav_cancel.cancel();
+    state.dns_server.stop().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), dav_task).await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn webdav_smart_sync_end_to_end() {
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let mut initial_dirs = std::collections::HashSet::new();
+    initial_dirs.insert("/".to_string());
+    initial_dirs.insert("/dav".to_string());
+    initial_dirs.insert("/dav/AdGod".to_string());
+
+    // Pre-seed Desktop's shared sync state with HTTP sections, allowlist, remote rule & tombstone
+    let initial_sync_doc = serde_json::json!({
+        "format": "adgod-sync-state",
+        "syncVersion": 1,
+        "revision": 3,
+        "updatedAt": "2026-12-31T10:00:00.000Z",
+        "updatedBy": "desktop-aaaabbbb",
+        "sourceApp": "desktop",
+        "tombstoneRetentionDays": 90,
+        "sections": {
+            "subscriptions": {
+                "items": {
+                    "https://filters.example/base.txt": {
+                        "value": { "id": "base", "name": "Base", "url": "https://filters.example/base.txt", "category": "ads", "enabled": true },
+                        "updatedAt": "2026-12-30T00:00:00.000Z",
+                        "updatedBy": "desktop-aaaabbbb",
+                        "deleted": false
+                    }
+                }
+            },
+            "userRules": {
+                "items": {
+                    "example.com##.banner": {
+                        "value": { "id": "u1", "rule": "example.com##.banner", "enabled": true, "comment": null },
+                        "updatedAt": "2026-12-30T00:00:00.000Z",
+                        "updatedBy": "desktop-aaaabbbb",
+                        "deleted": false
+                    }
+                }
+            },
+            "allowlist": {
+                "items": {
+                    "bank.example.com": {
+                        "value": "bank.example.com",
+                        "updatedAt": "2026-12-30T00:00:00.000Z",
+                        "updatedBy": "desktop-aaaabbbb",
+                        "deleted": false
+                    }
+                },
+                "inverted": { "value": false, "updatedAt": "2026-12-30T00:00:00.000Z", "updatedBy": "desktop-aaaabbbb" }
+            },
+            "dnsFilters": { "items": {} },
+            "dnsUserRules": {
+                "items": {
+                    "||remote-dns.example^": {
+                        "value": "||remote-dns.example^",
+                        "updatedAt": "2026-12-30T00:00:00.000Z",
+                        "updatedBy": "desktop-aaaabbbb",
+                        "deleted": false
+                    },
+                    "||default-del.example^": {
+                        "value": "||default-del.example^",
+                        "updatedAt": "2026-12-30T01:00:00.000Z",
+                        "updatedBy": "desktop-aaaabbbb",
+                        "deleted": true
+                    }
+                }
+            },
+            "dnsUpstreams": { "items": {} },
+            "stealth": {
+                "enabled": { "value": true, "updatedAt": "2026-12-30T00:00:00.000Z", "updatedBy": "desktop-aaaabbbb" }
+            }
+        }
+    });
+
+    let mut initial_files = std::collections::HashMap::new();
+    initial_files.insert(
+        "/dav/AdGod/adgod-sync-state.json".to_string(),
+        serde_json::to_vec(&initial_sync_doc).unwrap(),
+    );
+    let mut initial_etags = std::collections::HashMap::new();
+    initial_etags.insert("/dav/AdGod/adgod-sync-state.json".to_string(), "\"v1\"".to_string());
+
+    let dav_store = MockWebDavStore {
+        expected_auth: format!("Basic {}", B64.encode("syncuser:SyncPass!77")),
+        dirs: std::sync::Arc::new(std::sync::Mutex::new(initial_dirs)),
+        files: std::sync::Arc::new(std::sync::Mutex::new(initial_files)),
+        etag_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
+        etags: std::sync::Arc::new(std::sync::Mutex::new(initial_etags)),
+        inject_412_once: std::sync::Arc::new(std::sync::Mutex::new(None)),
+    };
+
+    let dav_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dav_port = dav_listener.local_addr().unwrap().port();
+    let dav_app = axum::Router::new()
+        .fallback(mock_webdav_handler)
+        .with_state(dav_store.clone());
+    let dav_cancel = CancellationToken::new();
+    let dav_cancel_srv = dav_cancel.clone();
+    let dav_task = tokio::spawn(async move {
+        axum::serve(dav_listener, dav_app)
+            .with_graceful_shutdown(async move { dav_cancel_srv.cancelled().await })
+            .await
+            .unwrap();
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("adgod_home_sync_e2e_{}", Uuid::new_v4()));
+    let cfg_path = tmp_dir.join("AdGodHome.yaml");
+    let work_dir = tmp_dir.join("work");
+    let web_port = pick_free_tcp_port();
+    let dns_port = pick_free_udp_tcp_port();
+
+    let config = ConfigStore::load_or_default(cfg_path).unwrap();
+    config
+        .update(|c| {
+            c.http.address = format!("127.0.0.1:{web_port}");
+            c.dns.port = dns_port;
+            c.dns.bind_hosts = vec!["127.0.0.1".into()];
+            // Includes rule matching Desktop tombstone (must not resurrect) + custom rule + bank block (overridden by allowlist)
+            c.filtering.user_rules = vec![
+                "||default-del.example^".into(),
+                "||home-only.example^".into(),
+                "||bank.example.com^".into(),
+            ];
+            c.tls.enabled = false;
+            c.tls.port_dns_over_quic = 0;
+        })
+        .await
+        .unwrap();
+
+    let state = create_app_state(config.clone(), &work_dir).unwrap();
+    let router = build_router(state.clone());
+
+    let conf_body = serde_json::json!({
+        "web": { "ip": "127.0.0.1", "port": web_port },
+        "dns": { "ip": "127.0.0.1", "port": dns_port },
+        "username": "admin",
+        "password": "SyncAdminPassword!"
+    });
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/install/configure")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(conf_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // 1. Auth gate: 401 unauthenticated, 403 read-only token
+    for path in ["/control/webdav/sync", "/control/webdav/sync/reset"] {
+        let r = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let ro_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/tokens")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(r#"{"name":"ro-sync","readOnly":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ro_tok = read_json(ro_resp).await["token"].as_str().unwrap().to_string();
+    let r_ro = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync")
+                .header(header::AUTHORIZATION, format!("Bearer {ro_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_ro.status(), StatusCode::FORBIDDEN);
+
+    // 2. Reject invalid syncIntervalMinutes
+    let bad_int = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(r#"{"syncIntervalMinutes":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_int.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Save WebDAV config with sync disabled (manual sync must still work per §11.1)
+    let save_body = serde_json::json!({
+        "enabled": true,
+        "serverUrl": format!("http://127.0.0.1:{dav_port}/dav"),
+        "username": "syncuser",
+        "password": "SyncPass!77",
+        "remoteDir": "/AdGod",
+        "syncEnabled": false,
+        "syncIntervalMinutes": 15
+    });
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(save_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(read_json(resp).await["config"]["syncScope"]["dnsUpstreams"], false);
+
+    // 4. First sync: anti-resurrection, read-only allowlist landing, passthrough HTTP sections
+    let s1_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s1_resp.status(), StatusCode::OK);
+    let s1 = read_json(s1_resp).await;
+    assert_eq!(s1["ok"], true);
+    assert_eq!(s1["uploaded"], true);
+    assert_eq!(s1["appliedLocal"], true);
+    assert_eq!(s1["revision"], 4);
+    assert_eq!(s1["remoteFileName"], "adgod-sync-state.json");
+
+    {
+        let snap = config.snapshot();
+        assert!(!snap.filtering.user_rules.contains(&"||default-del.example^".to_string()));
+        assert!(snap.filtering.user_rules.contains(&"||remote-dns.example^".to_string()));
+        assert!(snap.filtering.user_rules.contains(&"||home-only.example^".to_string()));
+        assert_eq!(snap.filtering.synced_allowlist, vec!["bank.example.com"]);
+        assert!(!snap.webdav.sync_device_id.is_empty());
+        assert!(work_dir.join("webdav_sync_baseline.json").is_file());
+    }
+
+    // Verify synced_allowlist overrides block rule in live filter engine
+    let chk = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/control/filtering/check_host?name=bank.example.com")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let chk_json = read_json(chk).await;
+    assert_eq!(chk_json["status"], "allowed_whitelist");
+    assert_eq!(chk_json["listId"], "synced-allowlist");
+
+    // Verify remote sync file preserved Desktop's HTTP sections verbatim & is excluded from snapshot list
+    {
+        let files = dav_store.files.lock().unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&files["/dav/AdGod/adgod-sync-state.json"]).unwrap();
+        assert!(doc["sections"]["subscriptions"]["items"].get("https://filters.example/base.txt").is_some());
+        assert!(doc["sections"]["userRules"]["items"].get("example.com##.banner").is_some());
+        assert_eq!(doc["sections"]["stealth"]["enabled"]["value"], true);
+    }
+    let list_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/control/webdav/list")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(read_json(list_resp).await["entries"].as_array().unwrap().is_empty());
+
+    // Verify YAML export redacts syncDeviceId & passwords
+    let device_id = config.snapshot().webdav.sync_device_id.clone();
+    let yaml_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/control/backup/export")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let yaml_text = String::from_utf8(yaml_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(!yaml_text.contains(&device_id));
+    assert!(!yaml_text.contains("SyncPass!77"));
+
+    // 5. Immediate repeat sync -> no-op, skips PUT
+    let s2_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let s2 = read_json(s2_resp).await;
+    assert_eq!(s2["ok"], true);
+    assert_eq!(s2["uploaded"], false);
+    assert_eq!(s2["appliedLocal"], false);
+    assert_eq!(s2["revision"], 4);
+
+    // 6. ETag 412 conflict retry: concurrent remote update + local edit both survive!
+    {
+        let mut concurrent: serde_json::Value = serde_json::from_slice(
+            &dav_store.files.lock().unwrap()["/dav/AdGod/adgod-sync-state.json"],
+        )
+        .unwrap();
+        concurrent["revision"] = serde_json::json!(5);
+        concurrent["sections"]["dnsUserRules"]["items"]["||race-winner.example^"] =
+            serde_json::json!({
+                "value": "||race-winner.example^",
+                "updatedAt": "2026-12-31T23:59:00.000Z",
+                "updatedBy": "android-9999",
+                "deleted": false
+            });
+        *dav_store.inject_412_once.lock().unwrap() = Some((
+            "/dav/AdGod/adgod-sync-state.json".to_string(),
+            serde_json::to_vec(&concurrent).unwrap(),
+        ));
+    }
+    config
+        .update(|c| c.filtering.user_rules.push("||home-local-new.example^".into()))
+        .await
+        .unwrap();
+    let s3_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let s3 = read_json(s3_resp).await;
+    assert_eq!(s3["ok"], true);
+    assert_eq!(s3["uploaded"], true);
+    assert_eq!(s3["appliedLocal"], true);
+    assert_eq!(s3["revision"], 6);
+    {
+        let snap = config.snapshot();
+        assert!(snap.filtering.user_rules.contains(&"||race-winner.example^".to_string()));
+        assert!(snap.filtering.user_rules.contains(&"||home-local-new.example^".to_string()));
+    }
+
+    // 7. Plaintext -> encrypted migration deletes old plaintext ONLY after encrypted PUT succeeds
+    let _ = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(r#"{"encryptionPassword":"SyncEncKey!2026"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let s4_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let s4 = read_json(s4_resp).await;
+    assert_eq!(s4["ok"], true);
+    assert_eq!(s4["encrypted"], true);
+    assert_eq!(s4["uploaded"], true);
+    assert_eq!(s4["remoteFileName"], "adgod-sync-state.adgod.enc.json");
+    {
+        let files = dav_store.files.lock().unwrap();
+        assert!(files.contains_key("/dav/AdGod/adgod-sync-state.adgod.enc.json"));
+        assert!(!files.contains_key("/dav/AdGod/adgod-sync-state.json"));
+    }
+
+    // 8. Clear password -> anti-forking MUST return needsPassword=true and NOT create plaintext file
+    let _ = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(r#"{"clearEncryptionPassword":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let s5_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s5_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json(s5_resp).await["needsPassword"], true);
+    assert!(!dav_store.files.lock().unwrap().contains_key("/dav/AdGod/adgod-sync-state.json"));
+
+    // Retry with one-time encryption password -> succeeds!
+    let s6_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(r#"{"encryptionPassword":"SyncEncKey!2026"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s6_resp.status(), StatusCode::OK);
+    assert_eq!(read_json(s6_resp).await["encrypted"], true);
+
+    // 9. Reset local baseline removes local file & resets cursor without deleting remote file
+    let rst_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/control/webdav/sync/reset")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rst_resp.status(), StatusCode::OK);
+    assert_eq!(read_json(rst_resp).await["config"]["lastSyncRevision"], 0);
+    assert!(!work_dir.join("webdav_sync_baseline.json").exists());
+    assert!(dav_store.files.lock().unwrap().contains_key("/dav/AdGod/adgod-sync-state.adgod.enc.json"));
 
     // Cleanup
     dav_cancel.cancel();

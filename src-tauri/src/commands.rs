@@ -21,7 +21,7 @@ use crate::proxy::outbound::{
 };
 use crate::proxy::windivert::{extract_windivert_zip_to, WinDivertStatus, WINDIVERT_RELEASE_ZIP_URL};
 use crate::state::AppState;
-use crate::system::{webdav, win_cert, win_dns, win_proxy, win_window};
+use crate::system::{webdav, webdav_sync, win_cert, win_dns, win_proxy, win_window};
 use crate::telemetry::log_bus::FilterLogEvent;
 use crate::telemetry::sqlite::StatisticsBundle;
 use chrono::Utc;
@@ -1330,13 +1330,133 @@ pub fn update_webdav_settings(
 ) -> Result<DashboardSnapshot, String> {
     let mut validated = webdav::validate_webdav_settings(&webdav, false)?;
     let mut cfg = state.snapshot_settings();
+    let remote_changed = cfg.webdav.server_url != validated.server_url
+        || cfg.webdav.remote_dir != validated.remote_dir;
     // Preserve backend-managed backup telemetry fields when saving form config
     validated.last_backup_at = cfg.webdav.last_backup_at.clone();
     validated.last_backup_status = cfg.webdav.last_backup_status.clone();
     validated.last_backup_error = cfg.webdav.last_backup_error.clone();
+    // Preserve stable device ID and sync telemetry unless remote target changed
+    if validated.sync_device_id.trim().is_empty() {
+        validated.sync_device_id = cfg.webdav.sync_device_id.clone();
+    }
+    if remote_changed {
+        validated.last_sync_at = None;
+        validated.last_sync_status = None;
+        validated.last_sync_error = None;
+        validated.last_sync_revision = 0;
+        validated.last_sync_etag = None;
+        state.clear_webdav_sync_dirty();
+    } else {
+        validated.last_sync_at = cfg.webdav.last_sync_at.clone();
+        validated.last_sync_status = cfg.webdav.last_sync_status.clone();
+        validated.last_sync_error = cfg.webdav.last_sync_error.clone();
+        validated.last_sync_revision = cfg.webdav.last_sync_revision;
+        validated.last_sync_etag = cfg.webdav.last_sync_etag.clone();
+    }
     cfg.webdav = validated;
     state.save_light(cfg, false)?;
     Ok(get_dashboard_state(state))
+}
+
+pub async fn run_webdav_sync_shared(
+    st: &AppState,
+    app: Option<&AppHandle>,
+    password_override: Option<&str>,
+) -> Result<webdav_sync::WebDavSyncResult, String> {
+    if st
+        .webdav_backing_up
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("WEBDAV_BACKUP_BUSY: 正在执行 WebDAV 同步或备份，请稍候".into());
+    }
+    let _guard = AtomicFlagGuard(st.webdav_backing_up.clone());
+
+    let snapshot = st.snapshot_settings();
+    let dav_cfg = snapshot.webdav.clone();
+    let data_dir = st.data_dir.clone();
+    let outcome_res =
+        webdav_sync::run_sync(&data_dir, &snapshot, &dav_cfg, password_override).await;
+
+    match outcome_res {
+        Ok(outcome) => {
+            let applied_local = outcome.result.applied_local;
+            let result = outcome.result;
+            let mut next = outcome
+                .updated_settings
+                .unwrap_or_else(|| st.snapshot_settings());
+            // Keep latest local webdav config intact, updating only sync telemetry
+            let mut latest_dav = st.snapshot_settings().webdav;
+            latest_dav.sync_device_id = outcome.device_id;
+            latest_dav.last_sync_at = Some(result.synced_at.clone());
+            latest_dav.last_sync_status = Some("ok".to_string());
+            latest_dav.last_sync_error = None;
+            latest_dav.last_sync_revision = result.revision;
+            latest_dav.last_sync_etag = outcome.etag;
+            next.webdav = latest_dav;
+
+            let st_save = st.clone();
+            if applied_local {
+                let _ = tokio::task::spawn_blocking(move || st_save.save_and_sync_without_dirty(next))
+                    .await;
+            } else {
+                let _ = tokio::task::spawn_blocking(move || st_save.save_light(next, false)).await;
+            }
+            if let Some(h) = app {
+                let _ = h.emit("settings-synced", true);
+                if applied_local {
+                    let _ = h.emit("settings-updated", true);
+                }
+            }
+            Ok(result)
+        }
+        Err(err) => {
+            let safe_err = webdav::redact_secret(&err, &dav_cfg);
+            let mut latest = st.snapshot_settings();
+            latest.webdav.last_sync_status = Some("error".to_string());
+            latest.webdav.last_sync_error = Some(safe_err.clone());
+            let st_save = st.clone();
+            let _ = tokio::task::spawn_blocking(move || st_save.save_light(latest, false)).await;
+            if let Some(h) = app {
+                let _ = h.emit("settings-synced", true);
+            }
+            Err(safe_err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn webdav_sync_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    encryption_password: Option<String>,
+) -> Result<webdav_sync::WebDavSyncResult, String> {
+    state.clear_webdav_sync_dirty();
+    run_webdav_sync_shared(
+        state.inner(),
+        Some(&app),
+        encryption_password.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn webdav_reset_sync_baseline(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    webdav_sync::delete_baseline(&state.data_dir)?;
+    state.clear_webdav_sync_dirty();
+    let mut cfg = state.snapshot_settings();
+    cfg.webdav.last_sync_at = None;
+    cfg.webdav.last_sync_status = None;
+    cfg.webdav.last_sync_error = None;
+    cfg.webdav.last_sync_revision = 0;
+    cfg.webdav.last_sync_etag = None;
+    state.save_light(cfg, false)?;
+    let _ = app.emit("settings-synced", true);
+    Ok(())
 }
 
 #[tauri::command]

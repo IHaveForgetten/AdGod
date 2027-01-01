@@ -6,6 +6,54 @@
 
 ---
 
+## [2027-01-01 00:51] Task ID: T-20261231-09 | 状态: DONE（含验收复核返修）
+
+- **版本**：`1.0.1`（严格冻结，未修改 `home/Cargo.toml` 版本号；零新增外部 crate，`--offline` 全程通过）
+- **复核返修说明**：修复 `home/src/storage/webdav_sync.rs` 中未勾选分区被透传写入本地基线导致的先关后开误删隐患（双重防护）：
+  1. `SyncBaselineFile` 新增 `#[serde(default)] pub synced_scope: Option<WebDavSyncScope>`；`save_baseline()` 持久化 `synced_scope` 的同时清空 `!scope.dns_filters` / `!scope.dns_user_rules` / `!scope.dns_upstreams` 对应基线条目。
+  2. `compute_sync_merge()` 新增 `baseline_scope: Option<&WebDavSyncScope>`，仅当上次基线中对应分区已启用时才信任其基线（`false` 或旧基线 `None` 一律视作首次同步防复活合并，绝不误生墓碑）。
+  3. 新增回归单测 `enabling_previously_disabled_section_pulls_without_tombstoning_remote`（覆盖 `save_baseline`/`load_baseline` 磁盘落盘校验 + 即使传入未清理基线结构仍不误生墓碑的双重断言）。
+- **任务目标**：在 §10 WebDAV 历史快照备份/恢复基础上，为 `AdGod Home` 新增完整 **WebDAV 双向智能同步**（严格对齐 `PROTOCOL.md` §11）：独立共享同步文件 `adgod-sync-state[.adgod.enc].json`、三方基线 + LWW-Element-Set 墓碑合并、白名单只读落地与 HTTP 分区原样透传、`/control/webdav/sync` 与 `/control/webdav/sync/reset` 接口、`ETag`/`If-Match` `412` 乐观并发重试、周期 + `12s` 变更防抖后台调度及内嵌 Web 控制台 UI。
+
+### 改动文件清单（仅限 `home/` 与本回执）
+- **配置模型与过滤编译**：
+  - 修改 `home/src/config/models.rs`：向后兼容新增 `WebDavSyncScope`（`dnsUpstreams` 默认 `false`）及 `WebDavConfig` 的 `syncEnabled`/`syncIntervalMinutes`（默认 `15`，范围 `5..=1440`）/`syncDeviceId`/`syncScope`/`lastSyncAt`/`lastSyncStatus`/`lastSyncError`/`lastSyncRevision`/`lastSyncEtag`（`#[serde(default, rename_all = "camelCase")]`）；在 `FilteringConfig` 新增 `#[serde(default)] pub synced_allowlist: Vec<String>`。
+  - 修改 `home/src/storage/filter_store.rs`：暴露 `work_dir()`，新增 `normalize_allowlist_domain()`，在 `compile_into()` 中将 `filtering.synced_allowlist` 编译为 `@@||<domain>^`（list ID `"synced-allowlist"`），不污染 `user_rules` 且优先覆盖普通拦截规则。
+- **WebDAV 智能同步引擎与共享辅助复用**：
+  - 修改 `home/src/storage/webdav.rs`：开放 `pub(crate)` 共享 HTTP/URL/鉴权/目录创建/错误处理函数，新增 `join_named_file_url()`（不放宽 §10 `BACKUP_FILE_REGEX`），扩展 `WebDavConfigView`/`WebDavConfigUpdate`/`merge_config_update()` 纳入全部 `sync*` 字段与 `5..=1440` 区间校验。
+  - 新建 `home/src/storage/webdav_sync.rs`（导出于 `home/src/storage/mod.rs`）：
+    - 共享同步文件 `adgod-sync-state.json` / `adgod-sync-state.adgod.enc.json`（与 §10 快照列表和保留清理完全隔离，复用 `ring` `PBKDF2-HMAC-SHA256` + `AES-256-GCM` 信封、16 MB 下载上限、局域网 `no_proxy()` 与公网 `dns.upstream_proxy`）。
+    - 本地私有基线 `<work_dir>/webdav_sync_baseline.json`（原子写入，含 `remoteFingerprint` 切换检测）。
+    - 完整实现 §11.3–§11.5：定宽毫秒 UTC 时间戳、三端一致 `canonicalKey`、首次同步防复活（`1970-01-01T00:00:01.000Z` 哨兵）、LWW 墓碑合并与 90 天 GC（仅对本端可写且勾选分区做 GC）、内置过滤器墓碑降级保护（`enabled = false` 且下次不复活）、`dnsFilters`/`dnsUserRules`/`dnsUpstreams` 双向合并、`allowlist`（勾选且 `!inverted`）只读落地至 `synced_allowlist` 且上传原样透传云端、`subscriptions`/`userRules`/`stealth` 原样透传云端、无差异跳过 `PUT`、热重载过滤与 DNS 引擎。
+    - 加密探测与防分叉（无密码遇远端加密文件返回 `needsPassword: true` 严禁明文分叉；明文迁加密仅在加密 `PUT` 成功后删旧明文）；`ETag`/`If-Match` 遇 `412` 自动重拉重并重试 1 次（`501` 降级无条件 `PUT` 一次）；严禁覆盖 `webdav`/`auth`/`tls`/`http`/`initialized`/`clients`/`rewrites`/`blocked_services`。
+    - 含 4 组新单测（首次防复活与 HTTP 透传/白名单隔离、墓碑删除/重加/90 天 GC/无差异跳过 `PUT`/内置过滤器降级防复活、反选白名单不落地与 `dnsUpstreams` 作用域开关、先关后开分区安全拉取不误生墓碑回归）。
+- **API 路由、变更防抖与后台调度**：
+  - 修改 `home/src/web/mod.rs`：`AppState` 新增 `sync_dirty_ms` 与 `mark_sync_dirty()`，注册 `POST /control/webdav/sync` 与 `POST /control/webdav/sync/reset`。
+  - 修改 `home/src/web/api_control.rs`：新增管理员鉴权处理器 `webdav_sync_now`（缺密/错密返回 `needsPassword: true`）与 `webdav_sync_reset`（仅清本地基线与游标）；在 `export_full_backup` 额外抹除 `sync_device_id` 与 `last_sync_etag`；在过滤列表、用户规则与上游 DNS 修改后触发 `state.mark_sync_dirty()`。
+  - 修改 `home/src/web/api_v1.rs`：在 `import_config` 成功后触发 `state.mark_sync_dirty()`。
+  - 修改 `home/src/lib.rs`：初始化 `sync_dirty_ms`，在 `spawn_background_tasks` 新增 2s 轮询周期 + `12s` 尾沿防抖自动同步循环（与快照备份共用 `state.webdav_lock`；普通错误退避 5 分钟，缺密/错密退避 15 分钟）。
+- **内嵌 Web 控制台 UI**：
+  - 修改 `home/web/src/pages/settings.ts`、`home/web/src/i18n.ts`、`home/web/src/styles/main.css`：在设置页 WebDAV 卡片内新增 **WebDAV 双向云同步** 区块（`AdGod Home`、`#67B279`、中英双语、深浅色、零外部 CDN），含同步状态条（上次时间、状态、修订号 `#N`、错误详情）、自动同步开关与间隔输入、`dnsFilters`/`dnsUserRules`/`allowlist`（只读生效）/`dnsUpstreams`（默认关闭）范围勾选、HTTP 透传与隔离说明、「立即同步」（缺密弹原生 `<dialog>` 输密重试）与「重置本地基线」（原生 `<dialog>` 二次确认）。
+- **端到端测试**：
+  - 修改 `home/tests/integration_e2e.rs`：升级 mock WebDAV 支持 `ETag`/`If-Match` 与一次性 `412` 注入，新增 `webdav_smart_sync_end_to_end` 全链路测试（鉴权 `401`/`403`、间隔校验、首次同步防复活/白名单只读覆写实时 `check_host`/HTTP 分区透传/快照列表隔离/YAML 脱敏 `syncDeviceId`、无差异跳过 `PUT`、`412` 并发重试双方规则合并、明文迁加密删旧明文、防分叉 `needsPassword: true` 与一次性密码重试、`sync/reset` 保留远端文件）。
+
+### 测试与构建输出摘要
+- **Web 前端打包**：`python e:\WorkSpace\AdGod\home\web\build.py` → 退出码 **`0`**，总计 **`158,170 B`**（`app.js` `142,274 B`、`app.css` `15,048 B`、`favicon.svg` `406 B`、`index.html` `442 B`）；静态扫描确认**零外部 CDN 引用**。
+- **Rust 单元测试（离线 `--release -j 1`）**：`cargo test --offline --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --lib --release -j 1` → **`26 passed; 0 failed`**（`0.94s`，含新增 4 项 `storage::webdav_sync::tests::*`）。
+- **Rust 端到端集成测试（离线 `--release -j 1`）**：`cargo test --offline --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --test integration_e2e --release -j 1` → **`3 passed; 0 failed`**（`1.30s`，含 `end_to_end_wizard_login_dns_doh_dot_and_v1_api`、`webdav_backup_restore_end_to_end`、`webdav_smart_sync_end_to_end`）。
+- **OpenWrt 低闪存裁剪检查**：`cargo check --offline --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --no-default-features --release -j 1` → 退出码 **`0`**（0 错误，仅既有 `rustls` 弃用提示）。
+- **Release 单二进制**：
+  - 路径：`home/target/release/adgod-home.exe`
+  - 字节大小：**`19,509,248` bytes**
+  - SHA-256：**`ED18B62976482D61D9051BA1FD9DF2425D8643CF097AC3B1E4A2CCFA3697767F`**
+- **实机单二进制冒烟测试**（临时目录 + 高端口 + 内嵌 mock WebDAV，`ProxyHandler({})` 绕过系统代理 `127.0.0.1:7890`；返修仅涉及 `webdav_sync.rs` 基线作用域防护且无 API/UI 变更）：**`SYNC_SMOKE_OK 11/11`**（前端 UI 路由与零 CDN、CSS `#67B279`、安装向导与 `/api/v1/info` `1.0.1`、两新端点 `401`、`dnsUpstreams` 默认 `false`、首同步合并 rev `#3`、实时 `check_host` 验证 `synced-allowlist` 覆盖与同步规则生效、快照列表隔离与无差异跳过 `PUT`、明文迁加密删旧明文、防分叉 `needsPassword: true` 与一次性密码重试、`sync/reset` 清本地基线保留远端）；测试后临时目录已清理，确认无残留 `adgod-home` 进程。
+
+### 需要主对话裁决或转发给其他端的跨端问题
+- **无阻塞与契约冲突**：`adgod-sync-state[.adgod.enc].json`、规范键、`EPOCH_SENTINEL`、LWW 墓碑 GC、`ETag`/`If-Match` `412` 重试与 Home 能力矩阵已严格对齐 `PROTOCOL.md` §11，可与 Desktop / Android 并行进行三端同目录互通联调。
+- **实现说明**：为避免 Home 端把自身仅存 `endpoint` 字符串的 `dns.upstream_dns` 覆写掉 Desktop/Android 的上游 `id`/`name`/`bootstrapIp` 元数据，未变化的上游条目在增量生成时沿用基线值；若远端对 `builtin://` 过滤器生成墓碑，Home 降级为 `enabled = false` 并在后续同步保持墓碑状态直到用户手动重新启用。
+
+---
+
 ## [2026-12-31 22:47] Task ID: T-20261227-07 | 状态: DONE
 
 - **版本**：`1.0.1`（严格冻结，未修改 `home/Cargo.toml` 版本号）

@@ -1006,6 +1006,7 @@ mod tests {
             windivert: crate::proxy::windivert::WinDivertEngine::new(),
             filters_updating: Arc::new(AtomicBool::new(false)),
             webdav_backing_up: Arc::new(AtomicBool::new(false)),
+            webdav_sync_dirty_at: Arc::new(std::sync::Mutex::new(None)),
             frontend_ready: Arc::new(AtomicBool::new(false)),
             window_show_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             bridge: BridgeServer::new(),

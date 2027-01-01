@@ -29,6 +29,7 @@ import type {
   WebDavDeleteResult,
   WebDavRestoreResult,
   WebDavSettings,
+  WebDavSyncResult,
   WebDavTestResult,
   WinDivertStatus,
 } from "../types/ipc";
@@ -234,6 +235,10 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     }).then((u) => unlisteners.push(u));
 
     listen<boolean>("settings-synced", () => {
+      refreshDashboard();
+    }).then((u) => unlisteners.push(u));
+
+    listen<boolean>("settings-updated", () => {
       refreshDashboard();
     }).then((u) => unlisteners.push(u));
 
@@ -820,6 +825,37 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     [pushToast]
   );
 
+  const webDavSyncNow = useCallback(
+    async (encryptionPassword?: string): Promise<WebDavSyncResult> => {
+      const res = await invoke<WebDavSyncResult>("webdav_sync_now", {
+        encryptionPassword: encryptionPassword ?? null,
+      });
+      await refreshDashboard(false);
+      if (res.uploaded || res.appliedLocal) {
+        pushToast(
+          `双向同步完成 (#${res.revision})：拉取 ${res.pulledChanges} 项，推送 ${res.pushedChanges} 项`,
+          "ok"
+        );
+      } else {
+        pushToast(`云端与本机已完全一致 (#${res.revision})，跳过上传`, "ok");
+      }
+      return res;
+    },
+    [pushToast, refreshDashboard]
+  );
+
+  const webDavResetSyncBaseline = useCallback(async (): Promise<boolean> => {
+    try {
+      await invoke("webdav_reset_sync_baseline");
+      await refreshDashboard(false);
+      pushToast("本地同步基线已重置（云端文件未受影响）", "ok");
+      return true;
+    } catch (e) {
+      pushToast(String(e), "err");
+      return false;
+    }
+  }, [pushToast, refreshDashboard]);
+
   return {
     dashboard,
     loading,
@@ -894,5 +930,7 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     webDavListBackups,
     webDavRestoreBackup,
     webDavDeleteBackup,
+    webDavSyncNow,
+    webDavResetSyncBaseline,
   };
 }

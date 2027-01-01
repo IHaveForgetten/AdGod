@@ -28,6 +28,9 @@ import com.adgod.core.model.StatKind
 import com.adgod.core.model.StatRange
 import com.adgod.core.model.StatisticsBundle
 import com.adgod.core.model.WebDavSettings
+import com.adgod.core.model.WebDavPaths
+import com.adgod.core.model.WebDavSyncEngine
+import com.adgod.core.model.WebDavSyncResult
 import com.adgod.core.net.cert.LeafCertCache
 import com.adgod.core.net.cert.PinnedBypassStore
 import com.adgod.core.net.cert.RootCaManager
@@ -39,9 +42,11 @@ import com.adgod.core.net.proxy.OutboundDialer
 import com.adgod.core.net.proxy.TcpConnectionHandler
 import com.adgod.core.net.webdav.WebDavClient
 import com.adgod.core.net.webdav.WebDavCrypto
+import com.adgod.core.net.webdav.WebDavSyncClient
 import com.adgod.core.net.webdav.WebDavUploadResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -140,10 +145,21 @@ class AppContainer(val context: Context) {
     val dnsUpstreamClient = DnsUpstreamClient(delegatingProtector)
     val outboundDialer = OutboundDialer(delegatingProtector)
     val webDavClient = WebDavClient(delegatingProtector)
+    val webDavSyncClient = WebDavSyncClient(webDavClient)
+    private val syncBaselineFile = File(context.filesDir, "webdav_sync_baseline.json")
     private val webDavBackupMutex = Mutex()
 
     @Volatile
     private var lastAutoBackupAttemptMs: Long = 0L
+
+    @Volatile
+    private var nextAutoSyncAllowedMs: Long = 0L
+
+    @Volatile
+    private var lastObservedSyncFingerprint: String = ""
+
+    @Volatile
+    private var syncDebounceJob: Job? = null
 
     val dnsPipeline = DnsPipeline(
         settingsProvider = { settingsRepository.current() },
@@ -195,6 +211,12 @@ class AppContainer(val context: Context) {
         }
         scope.launch {
             autoBackupLoop()
+        }
+        scope.launch {
+            autoSyncLoop()
+        }
+        scope.launch {
+            observeLocalChangesForSync()
         }
     }
 
@@ -473,6 +495,157 @@ class AppContainer(val context: Context) {
                 refreshVpnNotificationInProcess()
             }
             parsed.sourceApp
+        }
+    }
+
+    suspend fun performWebDavSync(
+        draftSettings: WebDavSettings? = null,
+        passwordOverride: String? = null
+    ): WebDavSyncResult {
+        if (!webDavBackupMutex.tryLock()) {
+            return WebDavSyncResult(
+                ok = false,
+                syncedAt = WebDavSyncEngine.formatTimestamp(Instant.now()),
+                error = "WebDAV operation already in progress"
+            )
+        }
+        return try {
+            val currentSettings = settingsRepository.current()
+            val effectiveWebDav = draftSettings ?: currentSettings.webdav
+            val baseline = withContext(Dispatchers.IO) { readSyncBaseline() }
+            val outcome = webDavSyncClient.executeSync(
+                settings = effectiveWebDav,
+                currentAppSettings = currentSettings,
+                baselineStore = baseline,
+                passwordOverride = passwordOverride,
+                sourceApp = "android"
+            )
+            val res = outcome.result
+            if (res.ok) {
+                nextAutoSyncAllowedMs = System.currentTimeMillis() +
+                    WebDavPaths.clampSyncIntervalMinutes(effectiveWebDav.syncIntervalMinutes) * 60_000L
+                outcome.newBaseline?.let { nb ->
+                    withContext(Dispatchers.IO) { writeSyncBaseline(nb) }
+                }
+                settingsRepository.update { cur ->
+                    val baseAfterApply = outcome.updatedSettings ?: cur
+                    val nextWebDav = cur.webdav.copy(
+                        syncDeviceId = outcome.deviceId,
+                        lastSyncAt = res.syncedAt,
+                        lastSyncStatus = "ok",
+                        lastSyncError = null,
+                        lastSyncRevision = res.revision,
+                        lastSyncEtag = outcome.newEtag
+                    )
+                    val merged = baseAfterApply.copy(webdav = nextWebDav)
+                    // Update fingerprint BEFORE publishing so remote applies do not re-trigger debounce.
+                    lastObservedSyncFingerprint = WebDavSyncEngine.syncedContentFingerprint(merged, nextWebDav.syncScope)
+                    merged
+                }
+                if (outcome.updatedSettings != null) {
+                    runCatching { reloadAllEngines() }
+                    if (settingsRepository.current().protectionEnabled) {
+                        refreshVpnNotificationInProcess()
+                    }
+                }
+            } else {
+                val backoffMs = if (res.needsPassword) 15L * 60_000L else 5L * 60_000L
+                nextAutoSyncAllowedMs = System.currentTimeMillis() + backoffMs
+                settingsRepository.update { cur ->
+                    cur.copy(
+                        webdav = cur.webdav.copy(
+                            syncDeviceId = outcome.deviceId,
+                            lastSyncAt = res.syncedAt,
+                            lastSyncStatus = if (res.needsPassword) "needs_password" else "error",
+                            lastSyncError = res.error ?: "Sync failed"
+                        )
+                    )
+                }
+            }
+            res
+        } finally {
+            webDavBackupMutex.unlock()
+        }
+    }
+
+    suspend fun resetWebDavSyncBaseline() = withContext(Dispatchers.IO) {
+        runCatching {
+            if (syncBaselineFile.exists()) syncBaselineFile.delete()
+        }
+        nextAutoSyncAllowedMs = 0L
+        settingsRepository.update { cur ->
+            cur.copy(
+                webdav = cur.webdav.copy(
+                    lastSyncAt = null,
+                    lastSyncStatus = null,
+                    lastSyncError = null,
+                    lastSyncRevision = 0L,
+                    lastSyncEtag = null
+                )
+            )
+        }
+    }
+
+    private fun readSyncBaseline(): com.adgod.core.model.SyncBaselineStore? {
+        if (!syncBaselineFile.isFile) return null
+        return runCatching {
+            WebDavSyncEngine.decodeBaseline(syncBaselineFile.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    private fun writeSyncBaseline(baseline: com.adgod.core.model.SyncBaselineStore) {
+        runCatching {
+            syncBaselineFile.parentFile?.mkdirs()
+            val tmp = File(syncBaselineFile.parentFile, "${syncBaselineFile.name}.tmp")
+            tmp.writeText(WebDavSyncEngine.encodeBaseline(baseline), Charsets.UTF_8)
+            if (!tmp.renameTo(syncBaselineFile)) {
+                syncBaselineFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    private suspend fun autoSyncLoop() {
+        delay(20_000L)
+        while (scope.isActive) {
+            runCatching {
+                val cfg = settingsRepository.current().webdav
+                val nowMs = System.currentTimeMillis()
+                if (cfg.enabled && cfg.syncEnabled && cfg.serverUrl.isNotBlank() && nowMs >= nextAutoSyncAllowedMs) {
+                    val intervalMs = WebDavPaths.clampSyncIntervalMinutes(cfg.syncIntervalMinutes) * 60_000L
+                    val lastInstant = cfg.lastSyncAt?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        runCatching { Instant.parse(it) }.getOrNull()
+                    }
+                    val due = lastInstant == null ||
+                        Duration.between(lastInstant, Instant.now()) >= Duration.ofMillis(intervalMs)
+                    if (due) {
+                        performWebDavSync(cfg)
+                    }
+                }
+            }
+            delay(60_000L)
+        }
+    }
+
+    private suspend fun observeLocalChangesForSync() {
+        val initial = settingsRepository.current()
+        lastObservedSyncFingerprint = WebDavSyncEngine.syncedContentFingerprint(initial, initial.webdav.syncScope)
+        settingsRepository.settings.collect { next ->
+            val fp = WebDavSyncEngine.syncedContentFingerprint(next, next.webdav.syncScope)
+            if (fp == lastObservedSyncFingerprint) return@collect
+            lastObservedSyncFingerprint = fp
+            val wd = next.webdav
+            if (!wd.enabled || !wd.syncEnabled || wd.serverUrl.isBlank()) return@collect
+            syncDebounceJob?.cancel()
+            syncDebounceJob = scope.launch {
+                delay(12_000L)
+                val latest = settingsRepository.current().webdav
+                if (latest.enabled && latest.syncEnabled && latest.serverUrl.isNotBlank() &&
+                    System.currentTimeMillis() >= nextAutoSyncAllowedMs
+                ) {
+                    performWebDavSync(latest)
+                }
+            }
         }
     }
 

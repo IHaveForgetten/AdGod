@@ -77,6 +77,7 @@ pub fn create_app_state(config: ConfigStore, work_dir: &Path) -> Result<AppState
         auth,
         web_reload: Arc::new(Notify::new()),
         webdav_lock: Arc::new(tokio::sync::Mutex::new(())),
+        sync_dirty_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     })
 }
 
@@ -173,6 +174,88 @@ pub fn spawn_background_tasks(state: AppState, cancel: CancellationToken) {
                         Err(e) => {
                             last_failed_attempt = Some(tokio::time::Instant::now());
                             tracing::warn!("WebDAV auto-backup failed: {}", e.message());
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Periodic & change-debounced WebDAV two-way smart sync (shares state.webdav_lock)
+    let st_sync = state.clone();
+    let tok_sync = cancel.clone();
+    tokio::spawn(async move {
+        use std::sync::atomic::Ordering;
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        tick.tick().await;
+        let mut backoff_until: Option<tokio::time::Instant> = None;
+        loop {
+            tokio::select! {
+                _ = tok_sync.cancelled() => break,
+                _ = tick.tick() => {
+                    let cfg = st_sync.config.snapshot();
+                    if !cfg.initialized
+                        || !cfg.webdav.enabled
+                        || !cfg.webdav.sync_enabled
+                        || cfg.webdav.server_url.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    if let Some(until) = backoff_until {
+                        if tokio::time::Instant::now() < until {
+                            continue;
+                        }
+                    }
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let dirty_ms = st_sync.sync_dirty_ms.load(Ordering::Acquire);
+                    let debounce_due = dirty_ms > 0 && now_ms.saturating_sub(dirty_ms) >= 12_000;
+                    let interval_due = crate::storage::webdav_sync::should_run_auto_sync(
+                        &cfg.webdav,
+                        cfg.initialized,
+                        chrono::Utc::now(),
+                    );
+                    if !debounce_due && !interval_due {
+                        continue;
+                    }
+                    if debounce_due {
+                        let _ = st_sync.sync_dirty_ms.compare_exchange(
+                            dirty_ms,
+                            0,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
+                    }
+                    match crate::storage::webdav_sync::run_sync_and_persist(&st_sync, None).await {
+                        Ok(res) => {
+                            backoff_until = None;
+                            if res.uploaded || res.applied_local {
+                                tracing::info!(
+                                    "WebDAV smart sync completed: rev #{} (uploaded={}, applied={}, pulled={}, pushed={})",
+                                    res.revision,
+                                    res.uploaded,
+                                    res.applied_local,
+                                    res.pulled_changes,
+                                    res.pushed_changes
+                                );
+                            }
+                        }
+                        Err(crate::storage::webdav::WebDavError::Conflict(_)) => {
+                            // Shared lock busy; keep dirty flag pending and retry on next tick
+                            if debounce_due {
+                                st_sync.sync_dirty_ms.store(dirty_ms, Ordering::Release);
+                            }
+                        }
+                        Err(e) => {
+                            let delay = if e.needs_password() {
+                                Duration::from_secs(15 * 60)
+                            } else {
+                                Duration::from_secs(5 * 60)
+                            };
+                            backoff_until = Some(tokio::time::Instant::now() + delay);
+                            tracing::warn!("WebDAV smart sync failed: {}", e.message());
                         }
                     }
                 }

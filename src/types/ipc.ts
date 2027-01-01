@@ -260,6 +260,16 @@ export interface OutboundProxySettings {
   proxyInternalTraffic: boolean;
 }
 
+export interface WebDavSyncScope {
+  subscriptions: boolean;
+  userRules: boolean;
+  allowlist: boolean;
+  dnsFilters: boolean;
+  dnsUserRules: boolean;
+  dnsUpstreams: boolean;
+  stealth: boolean;
+}
+
 export interface WebDavSettings {
   enabled: boolean;
   serverUrl: string;
@@ -274,6 +284,30 @@ export interface WebDavSettings {
   lastBackupAt: string | null;
   lastBackupStatus: string | null;
   lastBackupError: string | null;
+  syncEnabled: boolean;
+  syncIntervalMinutes: number;
+  syncDeviceId: string;
+  syncScope: WebDavSyncScope;
+  lastSyncAt: string | null;
+  lastSyncStatus: string | null;
+  lastSyncError: string | null;
+  lastSyncRevision: number;
+  lastSyncEtag: string | null;
+}
+
+export interface WebDavSyncResult {
+  ok: boolean;
+  revision: number;
+  encrypted: boolean;
+  uploaded: boolean;
+  appliedLocal: boolean;
+  pulledChanges: number;
+  pushedChanges: number;
+  tombstonesPruned: number;
+  syncedAt: string;
+  remoteFileName: string;
+  needsPassword: boolean;
+  error: string | null;
 }
 
 export interface WebDavTestResult {

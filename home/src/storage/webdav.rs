@@ -1,5 +1,5 @@
 use crate::auth::is_private_lan_ip;
-use crate::config::models::{WebDavConfig, APP_VERSION};
+use crate::config::models::{WebDavConfig, WebDavSyncScope, APP_VERSION};
 use crate::config::portable::{apply_portable_v1, export_portable_v1, PortableConfigV1};
 use crate::web::AppState;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -32,6 +32,8 @@ pub const NONCE_LEN: usize = 12;
 pub const MAX_BACKUP_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_REMOTE_BACKUPS_LIMIT: usize = 100;
 pub const MAX_AUTO_BACKUP_INTERVAL_HOURS: u32 = 24 * 365;
+pub const MIN_SYNC_INTERVAL_MINUTES: u32 = 5;
+pub const MAX_SYNC_INTERVAL_MINUTES: u32 = 1440;
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
 <d:propfind xmlns:d="DAV:">
@@ -58,6 +60,15 @@ pub struct WebDavConfigView {
     pub last_backup_at: Option<String>,
     pub last_backup_status: Option<String>,
     pub last_backup_error: Option<String>,
+    pub sync_enabled: bool,
+    pub sync_interval_minutes: u32,
+    pub sync_device_id: String,
+    pub sync_scope: WebDavSyncScope,
+    pub last_sync_at: Option<String>,
+    pub last_sync_status: Option<String>,
+    pub last_sync_error: Option<String>,
+    pub last_sync_revision: u64,
+    pub last_sync_etag: Option<String>,
 }
 
 impl From<&WebDavConfig> for WebDavConfigView {
@@ -76,6 +87,15 @@ impl From<&WebDavConfig> for WebDavConfigView {
             last_backup_at: c.last_backup_at.clone(),
             last_backup_status: c.last_backup_status.clone(),
             last_backup_error: c.last_backup_error.clone(),
+            sync_enabled: c.sync_enabled,
+            sync_interval_minutes: c.sync_interval_minutes,
+            sync_device_id: c.sync_device_id.clone(),
+            sync_scope: c.sync_scope.clone(),
+            last_sync_at: c.last_sync_at.clone(),
+            last_sync_status: c.last_sync_status.clone(),
+            last_sync_error: c.last_sync_error.clone(),
+            last_sync_revision: c.last_sync_revision,
+            last_sync_etag: c.last_sync_etag.clone(),
         }
     }
 }
@@ -95,6 +115,9 @@ pub struct WebDavConfigUpdate {
     pub auto_backup_enabled: Option<bool>,
     pub auto_backup_interval_hours: Option<u32>,
     pub max_remote_backups: Option<usize>,
+    pub sync_enabled: Option<bool>,
+    pub sync_interval_minutes: Option<u32>,
+    pub sync_scope: Option<WebDavSyncScope>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -356,6 +379,20 @@ pub fn merge_config_update(
         }
         next.max_remote_backups = m;
     }
+    if let Some(v) = req.sync_enabled {
+        next.sync_enabled = v;
+    }
+    if let Some(mins) = req.sync_interval_minutes {
+        if !(MIN_SYNC_INTERVAL_MINUTES..=MAX_SYNC_INTERVAL_MINUTES).contains(&mins) {
+            return Err(format!(
+                "syncIntervalMinutes must be between {MIN_SYNC_INTERVAL_MINUTES} and {MAX_SYNC_INTERVAL_MINUTES}"
+            ));
+        }
+        next.sync_interval_minutes = mins;
+    }
+    if let Some(ref scope) = req.sync_scope {
+        next.sync_scope = scope.clone();
+    }
 
     if require_server_url || next.enabled || !next.server_url.is_empty() {
         let validated = validate_server_url(&next.server_url)?;
@@ -384,7 +421,7 @@ pub fn is_local_or_lan_url(url: &Url) -> bool {
     }
 }
 
-fn build_http_client(
+pub(crate) fn build_http_client(
     server_url: &Url,
     allow_insecure_tls: bool,
     upstream_proxy: &str,
@@ -414,7 +451,7 @@ fn build_http_client(
         .map_err(|e| WebDavError::Remote(format!("HTTP client initialization failed: {e}")))
 }
 
-fn with_auth(req: reqwest::RequestBuilder, cfg: &WebDavConfig) -> reqwest::RequestBuilder {
+pub(crate) fn with_auth(req: reqwest::RequestBuilder, cfg: &WebDavConfig) -> reqwest::RequestBuilder {
     if !cfg.username.is_empty() || !cfg.password.is_empty() {
         req.basic_auth(&cfg.username, Some(&cfg.password))
     } else {
@@ -422,7 +459,7 @@ fn with_auth(req: reqwest::RequestBuilder, cfg: &WebDavConfig) -> reqwest::Reque
     }
 }
 
-fn join_dir_url(server_url: &Url, remote_dir: &str) -> Result<Url, String> {
+pub(crate) fn join_dir_url(server_url: &Url, remote_dir: &str) -> Result<Url, String> {
     let mut url = server_url.clone();
     let base_segs: Vec<String> = url
         .path_segments()
@@ -448,6 +485,31 @@ fn join_dir_url(server_url: &Url, remote_dir: &str) -> Result<Url, String> {
         }
         // Trailing slash for WebDAV collection
         segs.push("");
+    }
+    Ok(url)
+}
+
+pub(crate) fn join_named_file_url(
+    server_url: &Url,
+    remote_dir: &str,
+    exact_name: &str,
+) -> Result<Url, String> {
+    if exact_name.is_empty()
+        || exact_name.contains('/')
+        || exact_name.contains('\\')
+        || exact_name.contains('\0')
+        || exact_name.contains("..")
+        || exact_name.chars().any(|c| c.is_control())
+    {
+        return Err("Invalid WebDAV file name".to_string());
+    }
+    let mut url = join_dir_url(server_url, remote_dir)?;
+    {
+        let mut segs = url
+            .path_segments_mut()
+            .map_err(|_| "Invalid WebDAV URL path".to_string())?;
+        segs.pop_if_empty();
+        segs.push(exact_name);
     }
     Ok(url)
 }
@@ -489,7 +551,7 @@ fn mkcol_method() -> Method {
     Method::from_bytes(b"MKCOL").expect("valid MKCOL method")
 }
 
-fn map_http_status_err(status: StatusCode, op: &str) -> WebDavError {
+pub(crate) fn map_http_status_err(status: StatusCode, op: &str) -> WebDavError {
     match status {
         StatusCode::UNAUTHORIZED => WebDavError::AuthFailed(format!(
             "WebDAV {op} failed: HTTP 401 Unauthorized (check username/password)"
@@ -502,7 +564,7 @@ fn map_http_status_err(status: StatusCode, op: &str) -> WebDavError {
     }
 }
 
-fn sanitize_reqwest_err(op: &str, err: reqwest::Error) -> WebDavError {
+pub(crate) fn sanitize_reqwest_err(op: &str, err: reqwest::Error) -> WebDavError {
     let detail = err.without_url().to_string();
     WebDavError::Remote(format!("WebDAV {op} request failed: {detail}"))
 }
@@ -1020,7 +1082,7 @@ fn handle_xml_text_raw(
 
 // ── WebDAV Network Operations ───────────────────────────────────────────────
 
-async fn ensure_remote_dir(
+pub(crate) async fn ensure_remote_dir(
     client: &Client,
     cfg: &WebDavConfig,
     server_url: &Url,

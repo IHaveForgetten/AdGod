@@ -6,6 +6,100 @@
 
 ---
 
+## [T-20270101-01] 重新打包包含 WebDAV 双向智能同步的 Windows NSIS 安装包（`AdGod_1.0.1_x64-setup.exe`）
+
+- **状态**：`DONE`
+- **版本**：`1.0.1`（全端冻结，未修改任何版本号）
+- **包含变更**：`[T-20261231-07]`（WebDAV 双向智能同步）、`[T-20261231-02]`（引导完成与开机自启白屏修复）、`[T-20261227-05]`（WebDAV 历史快照备份与恢复）、`[T-20261227-02]`（`adgod://home` 深度链接与一键导入 AdGod Home）
+
+### 改动文件清单
+- 仅更新安装包产物与本回执（无任何业务源码或 `extension/` 变更）：
+  - `src-tauri/target/release/bundle/nsis/AdGod_1.0.1_x64-setup.exe`
+  - `src-tauri/target/release/adgod.exe`（由 Tauri bundler 原地写入 `nsis` bundle 类型标记，字节大小不变）
+  - `docs/sync/reports/desktop.md`
+
+### 构建与校验摘要
+- **前置产物核验**：
+  - `dist/`：`2027-01-01 00:04:40`（`index.html` `2,513 B`、`assets/index.js` `530,480 B`、`assets/index.css` `30,252 B`）
+  - `src-tauri/target/release/adgod.exe`：`28,119,040 B`（`[T-20261231-07]` 最新编译产物）
+- **打包命令**：
+  - `$env:CARGO_INCREMENTAL="0"; & "e:\WorkSpace\AdGod\node_modules\.bin\tauri.cmd" bundle --bundles nsis --features custom-protocol --no-sign`（退出码 `0`，耗时 `32s`）
+- **新安装包信息**：
+  - **路径**：`E:\WorkSpace\AdGod\src-tauri\target\release\bundle\nsis\AdGod_1.0.1_x64-setup.exe`
+  - **字节大小**：`7,136,529 B`（`6.81 MiB`，上一版 `2026-12-31 21:03:53` 为 `6,960,848 B`）
+  - **修改时间**：`2027-01-01 09:54:46`
+  - **SHA-256**：`B5EB271351DEE6EEBF289B9EC1C9DD640C0EB95FC21446375350D6F008BD0BBF`
+- **随包主程序信息**：
+  - `E:\WorkSpace\AdGod\src-tauri\target\release\adgod.exe`：`28,119,040 B`（`2027-01-01 09:54:46`）
+- **红线核验**：
+  - 版本冻结：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`extension/manifest.json`、`extension/manifest.firefox.json` 均为 `1.0.1`
+  - 宿主机系统代理未改：`ProxyEnable=1 ProxyServer=127.0.0.1:7890`
+  - `e:\WorkSpace\RustGuard` 保持空目录（`0` items）
+  - 用户运行实例未触碰：`C:\Users\VOS-User\AppData\Local\AdGod\AdGod.exe`（PID `5800`）保持正常运行
+
+### 跨端问题与后续建议
+- **无阻塞项**：最新版 `AdGod_1.0.1_x64-setup.exe` 已就绪，可直接用于重发 GitHub Release `1.0.1`。
+
+---
+
+## [T-20261231-07] Desktop 端新增 WebDAV 双向智能同步（含墓碑合并、可选同步范围与自动防抖）
+
+- **状态**：`DONE`
+- **版本**：`1.0.1`（全端冻结，零新增外部 crate / npm 依赖）
+- **构建范围**：`dist/` 与 `src-tauri/target/release/adgod.exe`（未改动 `extension/`，未重打 NSIS 安装包）
+
+### 改动文件清单
+
+**新建文件**：
+- `src-tauri/src/system/webdav_sync.rs`：完整实现 `PROTOCOL.md` §11 双向智能同步引擎：
+  - 共享文件 `adgod-sync-state.json` / `adgod-sync-state.adgod.enc.json`（与 §10 历史快照命名互不干扰，复用 §10.3 `ring` `PBKDF2-HMAC-SHA256` `200000` 迭代 + `AES-256-GCM` AAD `"adgod-backup-v1"` 加密信封与 `MKCOL`/代理/自签 TLS 请求链路）。
+  - 加密防分叉红线：有密码优先 `GET` 加密文件（不存在则迁移明文，**加密 `PUT` 成功后**才 `DELETE` 旧明文）；无密码先探测加密文件，若远端存在则立即返回 `ENCRYPTED_PASSWORD_REQUIRED:` 前缀，严禁静默另建明文分叉。
+  - 三方基线 `webdav_sync_baseline.json`（存放在私有数据目录，含 `remoteFingerprint = <normalizedServerUrl>|<normalizedRemoteDir>`，切换服务器/目录自动重置基线）；未勾选分区不写入基线，防止后续首次勾选时误生墓碑。
+  - 规范键与定宽 UTC 毫秒时间戳（`YYYY-MM-DDTHH:MM:SS.sssZ`）；**首次同步防复活规则**（`baseline == null && remote != null` 时对远端已有 key 与标量盖戳 `1970-01-01T00:00:01.000Z`，独有项盖戳 `(now, deviceId)` 并入云端）；LWW-Element-Set 合并（同 `(updatedAt, updatedBy)` 时 `deleted == true` 胜出）；90 天墓碑 GC；无差异跳过 `PUT`。
+  - **内置过滤器墓碑保护（含单测捕获并修复的二次同步防复活 bug）**：内置订阅/内置 DNS 过滤器遇远端墓碑仅降级 `enabled = false` 保留定义；通过 `build_local_items_with_guard` 在后续增量同步时保持 `baseline` 墓碑不误判为重新添加。
+  - **`doq` 上游保留**：`dnsUpstreams` 同步落地仅应用 `doh`/`dot`/`udp` 并保留 `remaining_servers > 1` 保护，云端与基线原样保留 `doq` 且绝不产生删除墓碑。
+  - **乐观并发与隔离红线**：`GET` 记录 `ETag`、`PUT` 附带 `If-Match`，`412 Precondition Failed` 自动重拉重并重试 1 次，`501` 降级无条件 `PUT` 一次；落地时严格保留 `webdav` / `network` / `outbound_proxy` / `general.autostart` / `apps` / Root CA。
+
+**修改文件**：
+- `src-tauri/src/config/models.rs`：新增 `WebDavSyncScope`（7 项开关，`dnsUpstreams` 默认 `false`）并向后兼容扩展 `WebDavSettings`（`syncEnabled`、`syncIntervalMinutes` 默认 `15`、`syncDeviceId`、`syncScope`、`lastSyncAt`、`lastSyncStatus`、`lastSyncError`、`lastSyncRevision`、`lastSyncEtag`），新增 `legacy_webdav_v10_defaults_sync_fields` 单测并扩展 `legacy_app_settings_defaults_webdav_fields`。
+- `src-tauri/src/system/mod.rs`：导出 `webdav_sync`。
+- `src-tauri/src/system/webdav.rs`：暴露 `send_webdav_request` / `auth_or_status_error` 为 `pub(crate)`；校验 `sync_interval_minutes` ∈ `5..=1440`；修复测试结构体字面量 `..Default::default()`。
+- `src-tauri/src/state.rs`：新增 `webdav_sync_dirty_at` 与 `mark/clear/take_due_webdav_sync_debounce`；`save_and_sync` 在受同步分区变化且开启自动同步时标记脏时间戳；新增 `save_and_sync_without_dirty` 防止远端拉取回环触发上传。
+- `src-tauri/src/bridge.rs`：补齐测试 `AppState` 的 `webdav_sync_dirty_at` 初始化。
+- `src-tauri/src/commands.rs`：扩展 `update_webdav_settings`（保留 `sync_device_id` 与同步遥测，切换服务器/目录时清空旧 `last_sync_*` 与 `ETag`）；新增 `run_webdav_sync_shared`（与自动备份共用 `webdav_backing_up` 防重入锁，拉取变更后立即热重载过滤与 DNS 并广播 `"settings-synced"` / `"settings-updated"`）、`webdav_sync_now`、`webdav_reset_sync_baseline`。
+- `src-tauri/src/lib.rs`：注册 `webdav_sync_now` 与 `webdav_reset_sync_baseline`；新增后台调度循环 `5.7`（启动 15s 后每 3s 检测 `12s` 变更防抖或 `sync_interval_minutes` 周期同步，普通错误退避 `5 min`，缺密退避 `15 min`，锁忙重标脏位重试）。
+- `src/types/ipc.ts`：新增 `WebDavSyncScope`、`WebDavSyncResult` 并扩展 `WebDavSettings`。
+- `src/hooks/useAdGod.ts`：监听 `"settings-updated"` 事件刷新；新增 `webDavSyncNow`、`webDavResetSyncBaseline`。
+- `src/components/WebDavBackupCard.tsx`：卡片内新增独立 **WebDAV 双向云同步** 区块（`#67B279` 强调边框、上次同步状态与修订 `#N`、自动同步开关与间隔 `5–1440` 分钟、7 项范围勾选及 DNS 上游防环路提示、「立即同步」与「重置本地基线」按钮），并新增原生 `<dialog>` 同步解密密码输入弹窗与重置基线二次确认弹窗（遵循 Modern Web Guidance `closedby="any"` / light-dismiss / `returnValue` 重置规范）。
+- `src/pages/SettingsPage.tsx`、`src/App.tsx`：透传 `onWebDavSyncNow`、`onWebDavResetSyncBaseline`。
+- `src/i18n/zh-CN.ts`、`src/i18n/en-US.ts`：补齐 `webdav.sync*` 与 `webdav.scope*` 中英双语文案。
+
+### 测试与构建输出摘要
+- **前端打包**（`esbuild.exe` + Python，退出码 `0`，`1429ms`）：
+  - `e:\WorkSpace\AdGod\dist\index.html`：`2,513 B`
+  - `e:\WorkSpace\AdGod\dist\assets\index.js`：`530,480 B`
+  - `e:\WorkSpace\AdGod\dist\assets\index.css`：`30,252 B`
+- **Rust 单元测试**（`$env:CARGO_INCREMENTAL="0"; cargo test --manifest-path e:\WorkSpace\AdGod\src-tauri\Cargo.toml --lib --release -j 1`）：
+  - **`56 passed; 0 failed; 1 ignored`**（`0.70s`，含 12 条既有 `rustls` deprecation warning，无错误）
+  - 新增 §11 专项单测全过：
+    - `config::models::tests::legacy_webdav_v10_defaults_sync_fields`
+    - `system::webdav_sync::tests::first_sync_anti_resurrection_preserves_remote_tombstones_and_adds_unique_local_rule`
+    - `system::webdav_sync::tests::incremental_add_modify_tombstone_readd_gc_and_tie_breaker`
+    - `system::webdav_sync::tests::preserves_unchecked_sections_doq_upstreams_and_builtin_filters`（含首轮捕获并修复的内置墓碑防复活验证）
+    - `system::webdav_sync::tests::mock_webdav_sync_anti_fork_skip_put_412_retry_501_fallback_and_isolation`
+- **Release 二进制构建**（`$env:CARGO_INCREMENTAL="0"; cargo build --manifest-path e:\WorkSpace\AdGod\src-tauri\Cargo.toml --release --features custom-protocol -j 1`）：
+  - 退出码 `0`（`12m 26s`，仅 5 条既有 `rustls` deprecation warning）
+  - `e:\WorkSpace\AdGod\src-tauri\target\release\adgod.exe`：**`28,119,040 B`**（`2027/01/01 00:34:38`）
+- **环境与红线核验**：
+  - 版本冻结：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`extension/manifest.json`、`extension/manifest.firefox.json` 均为 `1.0.1`
+  - 宿主机系统代理未改：`ProxyEnable=1 ProxyServer=127.0.0.1:7890`
+  - `e:\WorkSpace\RustGuard` 保持空目录（`0` items）
+
+### 跨端问题与后续建议
+- **无阻塞项**：契约 `PROTOCOL.md` §11 已完整实现，待 Android 与 Home 同步任务完成后可开展三端真机 WebDAV 双向同步（含明文→加密迁移、`doq` 透传与 `412` 并发冲突）联调，并视发版计划再统一重打 NSIS 安装包。
+
+---
+
 ## [T-20261231-06] 完善全仓 `.gitignore`，防止上传构建产物、缓存与敏感/临时文件
 
 - **状态**：`DONE`

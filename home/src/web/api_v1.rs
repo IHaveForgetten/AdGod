@@ -209,6 +209,7 @@ pub async fn import_config(
                 .filter_store
                 .compile_into(&saved.filtering, &state.pipeline.filter);
             state.pipeline.reload_from_config();
+            state.mark_sync_dirty();
             Json(ImportConfigResponse {
                 ok: true,
                 rules_count,

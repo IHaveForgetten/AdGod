@@ -23,6 +23,8 @@ import {
   type WebDavDeleteResult,
   type WebDavRestoreResult,
   type WebDavSettings,
+  type WebDavSyncResult,
+  type WebDavSyncScope,
   type WebDavTestResult,
 } from "../types/ipc";
 import { FluentToggle } from "./FluentToggle";
@@ -40,6 +42,32 @@ interface WebDavBackupCardProps {
     decryptionPassword?: string
   ) => Promise<WebDavRestoreResult | null>;
   onDeleteBackup: (fileName: string) => Promise<WebDavDeleteResult | null>;
+  onSyncNow: (encryptionPassword?: string) => Promise<WebDavSyncResult>;
+  onResetSyncBaseline: () => Promise<boolean>;
+}
+
+const DEFAULT_SYNC_SCOPE: WebDavSyncScope = {
+  subscriptions: true,
+  userRules: true,
+  allowlist: true,
+  dnsFilters: true,
+  dnsUserRules: true,
+  dnsUpstreams: false,
+  stealth: true,
+};
+
+function sameScope(a?: WebDavSyncScope, b?: WebDavSyncScope): boolean {
+  const sa = a ?? DEFAULT_SYNC_SCOPE;
+  const sb = b ?? DEFAULT_SYNC_SCOPE;
+  return (
+    sa.subscriptions === sb.subscriptions &&
+    sa.userRules === sb.userRules &&
+    sa.allowlist === sb.allowlist &&
+    sa.dnsFilters === sb.dnsFilters &&
+    sa.dnsUserRules === sb.dnsUserRules &&
+    sa.dnsUpstreams === sb.dnsUpstreams &&
+    sa.stealth === sb.stealth
+  );
 }
 
 function sameConfig(a: WebDavSettings, b: WebDavSettings): boolean {
@@ -53,7 +81,10 @@ function sameConfig(a: WebDavSettings, b: WebDavSettings): boolean {
     a.encryptionPassword === b.encryptionPassword &&
     a.autoBackupEnabled === b.autoBackupEnabled &&
     a.autoBackupIntervalHours === b.autoBackupIntervalHours &&
-    a.maxRemoteBackups === b.maxRemoteBackups
+    a.maxRemoteBackups === b.maxRemoteBackups &&
+    a.syncEnabled === b.syncEnabled &&
+    a.syncIntervalMinutes === b.syncIntervalMinutes &&
+    sameScope(a.syncScope, b.syncScope)
   );
 }
 
@@ -66,6 +97,8 @@ export function WebDavBackupCard({
   onListBackups,
   onRestoreBackup,
   onDeleteBackup,
+  onSyncNow,
+  onResetSyncBaseline,
 }: WebDavBackupCardProps) {
   const [draft, setDraft] = useState<WebDavSettings>(webdav);
   const [showDavPassword, setShowDavPassword] = useState(false);
@@ -96,6 +129,22 @@ export function WebDavBackupCard({
   const [deleteTarget, setDeleteTarget] = useState<WebDavBackupEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Bidirectional sync state & dialogs
+  const [syncing, setSyncing] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const syncDecryptDialogRef = useRef<HTMLDialogElement>(null);
+  const syncDecryptClosingRef = useRef(false);
+  useDialogLightDismiss(syncDecryptDialogRef);
+  const [syncDecryptOpen, setSyncDecryptOpen] = useState(false);
+  const [syncDecryptPassword, setSyncDecryptPassword] = useState("");
+  const [syncDecryptError, setSyncDecryptError] = useState<string | null>(null);
+
+  const syncResetDialogRef = useRef<HTMLDialogElement>(null);
+  const syncResetClosingRef = useRef(false);
+  useDialogLightDismiss(syncResetDialogRef);
+  const [syncResetOpen, setSyncResetOpen] = useState(false);
+  const [resettingBaseline, setResettingBaseline] = useState(false);
+
   // Sync draft only when user doesn't have unsaved edits (and always sync telemetry fields)
   const draftRef = useRef<WebDavSettings>(webdav);
   const justSavedRef = useRef(false);
@@ -110,6 +159,12 @@ export function WebDavBackupCard({
         lastBackupAt: webdav.lastBackupAt,
         lastBackupStatus: webdav.lastBackupStatus,
         lastBackupError: webdav.lastBackupError,
+        syncDeviceId: webdav.syncDeviceId,
+        lastSyncAt: webdav.lastSyncAt,
+        lastSyncStatus: webdav.lastSyncStatus,
+        lastSyncError: webdav.lastSyncError,
+        lastSyncRevision: webdav.lastSyncRevision,
+        lastSyncEtag: webdav.lastSyncEtag,
       };
     });
     draftRef.current = webdav;
@@ -128,6 +183,21 @@ export function WebDavBackupCard({
     webdav.lastBackupAt,
     webdav.lastBackupStatus,
     webdav.lastBackupError,
+    webdav.syncEnabled,
+    webdav.syncIntervalMinutes,
+    webdav.syncDeviceId,
+    webdav.syncScope?.subscriptions,
+    webdav.syncScope?.userRules,
+    webdav.syncScope?.allowlist,
+    webdav.syncScope?.dnsFilters,
+    webdav.syncScope?.dnsUserRules,
+    webdav.syncScope?.dnsUpstreams,
+    webdav.syncScope?.stealth,
+    webdav.lastSyncAt,
+    webdav.lastSyncStatus,
+    webdav.lastSyncError,
+    webdav.lastSyncRevision,
+    webdav.lastSyncEtag,
   ]);
 
   const isDirty = !sameConfig(draft, webdav);
@@ -158,8 +228,41 @@ export function WebDavBackupCard({
     }
   }, [deleteTarget]);
 
+  useEffect(() => {
+    const d = syncDecryptDialogRef.current;
+    if (!d) return;
+    if (syncDecryptOpen && !d.open) {
+      syncDecryptClosingRef.current = false;
+      d.returnValue = "";
+      d.showModal();
+    } else if (!syncDecryptOpen && d.open) {
+      syncDecryptClosingRef.current = true;
+      d.close();
+    }
+  }, [syncDecryptOpen]);
+
+  useEffect(() => {
+    const d = syncResetDialogRef.current;
+    if (!d) return;
+    if (syncResetOpen && !d.open) {
+      syncResetClosingRef.current = false;
+      d.returnValue = "";
+      d.showModal();
+    } else if (!syncResetOpen && d.open) {
+      syncResetClosingRef.current = true;
+      d.close();
+    }
+  }, [syncResetOpen]);
+
   const patch = (partial: Partial<WebDavSettings>) => {
     setDraft((prev) => ({ ...prev, ...partial }));
+  };
+
+  const patchScope = (partial: Partial<WebDavSyncScope>) => {
+    setDraft((prev) => ({
+      ...prev,
+      syncScope: { ...(prev.syncScope ?? DEFAULT_SYNC_SCOPE), ...partial },
+    }));
   };
 
   const handleSave = async (): Promise<boolean> => {
@@ -171,6 +274,8 @@ export function WebDavBackupCard({
         ...draft,
         autoBackupIntervalHours: Math.max(0, Math.min(8760, Math.round(Number(draft.autoBackupIntervalHours) || 0))),
         maxRemoteBackups: Math.max(0, Math.min(100, Math.round(Number(draft.maxRemoteBackups) || 0))),
+        syncIntervalMinutes: Math.max(5, Math.min(1440, Math.round(Number(draft.syncIntervalMinutes) || 15))),
+        syncScope: draft.syncScope ?? DEFAULT_SYNC_SCOPE,
       });
       if (!ok) {
         justSavedRef.current = false;
@@ -178,6 +283,55 @@ export function WebDavBackupCard({
       return ok;
     } finally {
       setSaving(false);
+    }
+  };
+
+  const executeSync = async (passwordOverride?: string) => {
+    setSyncing(true);
+    setSyncBanner(null);
+    setSyncDecryptError(null);
+    try {
+      if (isDirty) {
+        const saved = await handleSave();
+        if (!saved) return;
+      }
+      const res = await onSyncNow(passwordOverride);
+      setSyncDecryptOpen(false);
+      setSyncDecryptPassword("");
+      setSyncBanner({
+        ok: true,
+        text:
+          res.uploaded || res.appliedLocal
+            ? `${res.remoteFileName} · #${res.revision} (↓${res.pulledChanges} / ↑${res.pushedChanges})`
+            : `${res.remoteFileName} · #${res.revision}`,
+      });
+    } catch (e) {
+      const msg = String(e);
+      if (msg.includes("ENCRYPTED_PASSWORD_REQUIRED")) {
+        setSyncDecryptOpen(true);
+        if (passwordOverride) {
+          setSyncDecryptError(dict.webdav.restorePasswordRequired);
+        }
+      } else if (syncDecryptOpen) {
+        setSyncDecryptError(msg);
+      } else {
+        setSyncBanner({ ok: false, text: msg });
+      }
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleConfirmResetBaseline = async () => {
+    setResettingBaseline(true);
+    try {
+      const ok = await onResetSyncBaseline();
+      if (ok) {
+        setSyncResetOpen(false);
+        setSyncBanner(null);
+      }
+    } finally {
+      setResettingBaseline(false);
     }
   };
 
@@ -535,6 +689,161 @@ export function WebDavBackupCard({
             />
           </div>
         </div>
+      </div>
+
+      {/* Bidirectional Smart Sync Section (§11) */}
+      <div
+        style={{
+          padding: 12,
+          marginBottom: 14,
+          borderRadius: "var(--radius-lg)",
+          background: "var(--bg-card-subtle)",
+          border: "1px solid var(--accent-border)",
+        }}
+      >
+        <div className="inline-row" style={{ justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <div className="inline-row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <span className="row-title" style={{ color: "var(--accent)", fontSize: 13.5 }}>
+                {dict.webdav.syncTitle}
+              </span>
+              {webdav.lastSyncRevision > 0 && (
+                <span className="badge badge-allowed mono">
+                  {dict.webdav.syncRevBadge.replace("{rev}", String(webdav.lastSyncRevision))}
+                </span>
+              )}
+            </div>
+            <div className="row-desc">{dict.webdav.syncDesc}</div>
+          </div>
+          <div className="inline-row" style={{ gap: 10, flexWrap: "wrap" }}>
+            <label className="inline-row" style={{ gap: 6, fontSize: 12, color: "var(--text-secondary)" }}>
+              <span>{dict.webdav.syncIntervalLabel}</span>
+              <input
+                type="number"
+                className="input mono"
+                min={5}
+                max={1440}
+                style={{ width: 72, padding: "4px 8px" }}
+                value={draft.syncIntervalMinutes}
+                onChange={(e) =>
+                  patch({
+                    syncIntervalMinutes: Math.max(5, Math.min(1440, Number(e.target.value) || 5)),
+                  })
+                }
+              />
+            </label>
+            <FluentToggle
+              checked={draft.syncEnabled}
+              onChange={(v) => patch({ syncEnabled: v })}
+              ariaLabel={dict.webdav.syncAutoLabel}
+            />
+          </div>
+        </div>
+
+        <div className="row-desc" style={{ marginBottom: 10 }}>
+          {dict.webdav.syncAutoLabel} — {dict.webdav.syncAutoDesc}
+        </div>
+
+        <div style={{ marginBottom: 10 }}>
+          <div className="form-label" style={{ marginBottom: 6 }}>
+            {dict.webdav.syncScopeLabel}
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))",
+              gap: 6,
+            }}
+          >
+            {(
+              [
+                ["subscriptions", dict.webdav.scopeSubscriptions],
+                ["userRules", dict.webdav.scopeUserRules],
+                ["allowlist", dict.webdav.scopeAllowlist],
+                ["dnsFilters", dict.webdav.scopeDnsFilters],
+                ["dnsUserRules", dict.webdav.scopeDnsUserRules],
+                ["stealth", dict.webdav.scopeStealth],
+                ["dnsUpstreams", dict.webdav.scopeDnsUpstreams],
+              ] as Array<[keyof WebDavSyncScope, string]>
+            ).map(([key, label]) => {
+              const scopeVal = draft.syncScope ?? DEFAULT_SYNC_SCOPE;
+              return (
+                <label
+                  key={key}
+                  className="inline-row"
+                  style={{ gap: 7, fontSize: 12.5, cursor: "pointer", padding: "2px 0" }}
+                >
+                  <input
+                    type="checkbox"
+                    style={{ accentColor: "var(--accent)", width: 14, height: 14, cursor: "pointer" }}
+                    checked={Boolean(scopeVal[key])}
+                    onChange={(e) => patchScope({ [key]: e.target.checked })}
+                  />
+                  <span>{label}</span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="row-desc" style={{ marginTop: 4, fontSize: 11.5 }}>
+            {dict.webdav.scopeDnsUpstreamsHint}
+          </div>
+        </div>
+
+        <div className="inline-row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={syncing || !draft.serverUrl.trim()}
+            onClick={() => void executeSync()}
+          >
+            <RefreshCw size={13} className={syncing ? "spin" : undefined} />
+            {syncing ? dict.webdav.syncing : dict.webdav.syncNowBtn}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={syncing || resettingBaseline}
+            onClick={() => setSyncResetOpen(true)}
+          >
+            <RotateCcw size={13} />
+            {dict.webdav.syncResetBtn}
+          </button>
+        </div>
+
+        <div className="inline-row" style={{ gap: 8, flexWrap: "wrap", fontSize: 12, color: "var(--text-secondary)" }}>
+          <span>{dict.webdav.lastSyncLabel}:</span>
+          {webdav.lastSyncStatus === "ok" ? (
+            <span className="badge badge-allowed">
+              <CheckCircle2 size={11} />
+              {dict.webdav.statusOk}
+            </span>
+          ) : webdav.lastSyncStatus === "error" ? (
+            <span className="badge badge-blocked">
+              <AlertTriangle size={11} />
+              {dict.webdav.statusError}
+            </span>
+          ) : (
+            <span className="badge badge-bypassed">{dict.webdav.neverSynced}</span>
+          )}
+          {webdav.lastSyncAt && <span className="mono">{formatTimestamp(webdav.lastSyncAt)}</span>}
+        </div>
+
+        {(syncBanner || webdav.lastSyncError) && (
+          <div
+            style={{
+              marginTop: 6,
+              fontSize: 12,
+              wordBreak: "break-word",
+              color: syncBanner
+                ? syncBanner.ok
+                  ? "var(--accent)"
+                  : "var(--danger)"
+                : "var(--danger)",
+            }}
+          >
+            {syncBanner ? syncBanner.text : webdav.lastSyncError}
+          </div>
+        )}
       </div>
 
       <div
@@ -913,6 +1222,147 @@ export function WebDavBackupCard({
           >
             <Trash2 size={13} />
             {deleting ? dict.webdav.deleting : dict.webdav.deleteConfirmBtn}
+          </button>
+        </div>
+      </dialog>
+
+      {/* Sync Decryption Password Native Modal Dialog */}
+      <dialog
+        ref={syncDecryptDialogRef}
+        aria-labelledby="webdav-sync-decrypt-title"
+        {...({ closedby: "any" } as Record<string, string>)}
+        onClose={() => {
+          const d = syncDecryptDialogRef.current;
+          if (d) d.returnValue = "";
+          if (syncDecryptClosingRef.current) {
+            syncDecryptClosingRef.current = false;
+            return;
+          }
+          if (syncDecryptOpen) {
+            setSyncDecryptOpen(false);
+            setSyncDecryptPassword("");
+            setSyncDecryptError(null);
+          }
+        }}
+        style={{ maxWidth: 460, width: "92vw" }}
+      >
+        <div className="dialog-header">
+          <h1 id="webdav-sync-decrypt-title" className="dialog-title">
+            {dict.webdav.syncDecryptTitle}
+          </h1>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              setSyncDecryptOpen(false);
+              setSyncDecryptPassword("");
+              setSyncDecryptError(null);
+            }}
+            aria-label={dict.webdav.closeLabel}
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="dialog-body">
+          <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+            {dict.webdav.syncDecryptDesc}
+          </p>
+          <input
+            type="password"
+            className="input"
+            style={{ width: "100%" }}
+            autoComplete="off"
+            autoFocus
+            placeholder={dict.webdav.syncDecryptPlaceholder}
+            value={syncDecryptPassword}
+            onChange={(e) => {
+              setSyncDecryptPassword(e.target.value);
+              if (syncDecryptError) setSyncDecryptError(null);
+            }}
+          />
+          {syncDecryptError && (
+            <div style={{ marginTop: 8, fontSize: 12, color: "var(--danger)" }}>
+              {syncDecryptError}
+            </div>
+          )}
+        </div>
+        <div className="dialog-footer">
+          <button
+            type="button"
+            className="btn"
+            disabled={syncing}
+            onClick={() => {
+              setSyncDecryptOpen(false);
+              setSyncDecryptPassword("");
+              setSyncDecryptError(null);
+            }}
+          >
+            {dict.webdav.cancelBtn}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={syncing || !syncDecryptPassword}
+            onClick={() => void executeSync(syncDecryptPassword)}
+          >
+            <Lock size={13} />
+            {syncing ? dict.webdav.syncing : dict.webdav.syncDecryptConfirm}
+          </button>
+        </div>
+      </dialog>
+
+      {/* Reset Local Sync Baseline Confirmation Native Modal Dialog */}
+      <dialog
+        ref={syncResetDialogRef}
+        aria-labelledby="webdav-sync-reset-title"
+        {...({ closedby: "any" } as Record<string, string>)}
+        onClose={() => {
+          const d = syncResetDialogRef.current;
+          if (d) d.returnValue = "";
+          if (syncResetClosingRef.current) {
+            syncResetClosingRef.current = false;
+            return;
+          }
+          if (syncResetOpen) setSyncResetOpen(false);
+        }}
+        style={{ maxWidth: 460, width: "92vw" }}
+      >
+        <div className="dialog-header">
+          <h1 id="webdav-sync-reset-title" className="dialog-title">
+            {dict.webdav.syncResetDialogTitle}
+          </h1>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setSyncResetOpen(false)}
+            aria-label={dict.webdav.closeLabel}
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="dialog-body">
+          <p style={{ margin: 0, fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.55 }}>
+            {dict.webdav.syncResetDialogDesc}
+          </p>
+        </div>
+        <div className="dialog-footer">
+          <button
+            type="button"
+            className="btn"
+            autoFocus
+            disabled={resettingBaseline}
+            onClick={() => setSyncResetOpen(false)}
+          >
+            {dict.webdav.cancelBtn}
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={resettingBaseline}
+            onClick={() => void handleConfirmResetBaseline()}
+          >
+            <RotateCcw size={13} />
+            {resettingBaseline ? dict.webdav.syncResetting : dict.webdav.syncResetConfirmBtn}
           </button>
         </div>
       </dialog>

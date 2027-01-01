@@ -391,6 +391,8 @@ export function App() {
               onWebDavListBackups={rg.webDavListBackups}
               onWebDavRestoreBackup={rg.webDavRestoreBackup}
               onWebDavDeleteBackup={rg.webDavDeleteBackup}
+              onWebDavSyncNow={rg.webDavSyncNow}
+              onWebDavResetSyncBaseline={rg.webDavResetSyncBaseline}
             />
           )}
           </ErrorBoundary>

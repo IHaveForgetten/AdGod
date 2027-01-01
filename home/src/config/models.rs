@@ -240,6 +240,8 @@ pub struct FilteringConfig {
     pub filters: Vec<FilterListEntry>,
     pub whitelist_filters: Vec<FilterListEntry>,
     pub user_rules: Vec<String>,
+    #[serde(default)]
+    pub synced_allowlist: Vec<String>,
     pub rewrites: Vec<DnsRewrite>,
     pub safe_browsing_enabled: bool,
     pub parental_enabled: bool,
@@ -302,6 +304,7 @@ impl Default for FilteringConfig {
             ],
             whitelist_filters: Vec::new(),
             user_rules: Vec::new(),
+            synced_allowlist: Vec::new(),
             rewrites: Vec::new(),
             safe_browsing_enabled: true,
             parental_enabled: false,
@@ -487,6 +490,32 @@ impl Default for UiConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
+pub struct WebDavSyncScope {
+    pub subscriptions: bool,
+    pub user_rules: bool,
+    pub allowlist: bool,
+    pub dns_filters: bool,
+    pub dns_user_rules: bool,
+    pub dns_upstreams: bool,
+    pub stealth: bool,
+}
+
+impl Default for WebDavSyncScope {
+    fn default() -> Self {
+        Self {
+            subscriptions: true,
+            user_rules: true,
+            allowlist: true,
+            dns_filters: true,
+            dns_user_rules: true,
+            dns_upstreams: false,
+            stealth: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
 pub struct WebDavConfig {
     pub enabled: bool,
     pub server_url: String,
@@ -501,6 +530,15 @@ pub struct WebDavConfig {
     pub last_backup_at: Option<String>,
     pub last_backup_status: Option<String>,
     pub last_backup_error: Option<String>,
+    pub sync_enabled: bool,
+    pub sync_interval_minutes: u32,
+    pub sync_device_id: String,
+    pub sync_scope: WebDavSyncScope,
+    pub last_sync_at: Option<String>,
+    pub last_sync_status: Option<String>,
+    pub last_sync_error: Option<String>,
+    pub last_sync_revision: u64,
+    pub last_sync_etag: Option<String>,
 }
 
 impl Default for WebDavConfig {
@@ -519,6 +557,15 @@ impl Default for WebDavConfig {
             last_backup_at: None,
             last_backup_status: None,
             last_backup_error: None,
+            sync_enabled: false,
+            sync_interval_minutes: 15,
+            sync_device_id: String::new(),
+            sync_scope: WebDavSyncScope::default(),
+            last_sync_at: None,
+            last_sync_status: None,
+            last_sync_error: None,
+            last_sync_revision: 0,
+            last_sync_etag: None,
         }
     }
 }

@@ -35,6 +35,17 @@ data class WebDavUploadResult(
     val prunedFiles: List<String> = emptyList()
 )
 
+internal data class RawSyncGetResult(
+    val code: Int,
+    val body: String,
+    val etag: String?
+)
+
+internal data class RawSyncPutResult(
+    val code: Int,
+    val etag: String?
+)
+
 private class WebDavProtectingSocketFactory(
     private val protector: SocketProtector
 ) : SocketFactory() {
@@ -237,6 +248,91 @@ class WebDavClient(
                 }
             }
         }
+    }
+
+    internal suspend fun getRawSyncFile(
+        settings: WebDavSettings,
+        fileName: String,
+        maxBytes: Int = WebDavPaths.MAX_SYNC_DOWNLOAD_BYTES
+    ): RawSyncGetResult = withContext(Dispatchers.IO) {
+        require(WebDavPaths.isAllowedSyncFileName(fileName)) { "Disallowed sync file name: $fileName" }
+        val serverUrl = WebDavPaths.normalizeServerUrl(settings.serverUrl).getOrThrow()
+        val fileUrl = WebDavPaths.buildRemoteDirUrl(serverUrl, settings.remoteDir) + fileName
+        val client = buildHttpClient(serverUrl, settings.allowInsecureTls, followRedirects = true)
+        val req = applyAuth(Request.Builder().url(fileUrl).get(), settings).build()
+        client.newCall(req).execute().use { resp ->
+            if (resp.code == 404) {
+                return@withContext RawSyncGetResult(404, "", null)
+            }
+            if (resp.code == 401 || resp.code == 403) {
+                error("HTTP ${resp.code} (authentication failed)")
+            }
+            if (!resp.isSuccessful) {
+                error("GET $fileName failed: HTTP ${resp.code}")
+            }
+            val contentLength = resp.body?.contentLength() ?: -1L
+            if (contentLength > maxBytes.toLong()) {
+                error("Sync file exceeds maximum allowed size ($maxBytes bytes)")
+            }
+            val bytes = resp.body?.byteStream()?.use { stream ->
+                readBoundedBytes(stream, maxBytes)
+            } ?: ByteArray(0)
+            val etag = resp.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+            RawSyncGetResult(resp.code, String(bytes, Charsets.UTF_8), etag)
+        }
+    }
+
+    internal suspend fun putRawSyncFile(
+        settings: WebDavSettings,
+        fileName: String,
+        content: String,
+        ifMatchEtag: String?
+    ): RawSyncPutResult = withContext(Dispatchers.IO) {
+        require(WebDavPaths.isAllowedSyncFileName(fileName)) { "Disallowed sync file name: $fileName" }
+        val serverUrl = WebDavPaths.normalizeServerUrl(settings.serverUrl).getOrThrow()
+        val fileUrl = WebDavPaths.buildRemoteDirUrl(serverUrl, settings.remoteDir) + fileName
+        val client = buildHttpClient(serverUrl, settings.allowInsecureTls, followRedirects = true)
+        val reqBuilder = applyAuth(
+            Request.Builder()
+                .url(fileUrl)
+                .put(content.toByteArray(Charsets.UTF_8).toRequestBody(jsonMediaType)),
+            settings
+        )
+        if (!ifMatchEtag.isNullOrBlank()) {
+            reqBuilder.header("If-Match", ifMatchEtag.trim())
+        }
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val etag = resp.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+            RawSyncPutResult(resp.code, etag)
+        }
+    }
+
+    internal suspend fun deleteRawSyncFile(
+        settings: WebDavSettings,
+        fileName: String
+    ): Int = withContext(Dispatchers.IO) {
+        require(WebDavPaths.isAllowedSyncFileName(fileName)) { "Disallowed sync file name: $fileName" }
+        val serverUrl = WebDavPaths.normalizeServerUrl(settings.serverUrl).getOrThrow()
+        val fileUrl = WebDavPaths.buildRemoteDirUrl(serverUrl, settings.remoteDir) + fileName
+        val client = buildHttpClient(serverUrl, settings.allowInsecureTls, followRedirects = false)
+        val req = applyAuth(Request.Builder().url(fileUrl).delete(), settings).build()
+        client.newCall(req).execute().use { it.code }
+    }
+
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                error("Sync file exceeds maximum allowed size ($maxBytes bytes)")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private suspend fun pruneOldBackups(

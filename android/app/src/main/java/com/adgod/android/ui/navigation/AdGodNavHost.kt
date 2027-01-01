@@ -309,6 +309,12 @@ fun AdGodRootApp(
                     onWebDavBackup = { draft -> container.performWebDavBackup(draft) },
                     onWebDavRestore = { fileName, pwd, draft ->
                         container.restoreWebDavBackup(fileName, pwd, draft)
+                    },
+                    onWebDavSync = { draft, pwdOverride ->
+                        container.performWebDavSync(draft, pwdOverride)
+                    },
+                    onWebDavResetSyncBaseline = {
+                        container.resetWebDavSyncBaseline()
                     }
                 )
             }

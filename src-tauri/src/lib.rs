@@ -499,6 +499,58 @@ pub fn run() {
                 }
             });
 
+            // 5.7 Periodic & debounced (12s) WebDAV bidirectional smart sync scheduler
+            let sync_state = state_for_setup.clone();
+            let app_sync = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                let mut last_error_attempt: Option<(std::time::Instant, Duration)> = None;
+                loop {
+                    let cfg = sync_state.snapshot_settings().webdav;
+                    let backoff_ok = last_error_attempt
+                        .map(|(ts, wait)| ts.elapsed() >= wait)
+                        .unwrap_or(true);
+                    if cfg.enabled && cfg.sync_enabled && !cfg.server_url.trim().is_empty() && backoff_ok {
+                        let debounced = sync_state
+                            .take_due_webdav_sync_debounce(Duration::from_secs(12));
+                        let periodic = system::webdav_sync::is_auto_sync_due(&cfg, chrono::Utc::now());
+                        if debounced || periodic {
+                            match commands::run_webdav_sync_shared(&sync_state, Some(&app_sync), None).await {
+                                Ok(res) => {
+                                    last_error_attempt = None;
+                                    if res.uploaded || res.applied_local {
+                                        tracing::info!(
+                                            "Scheduled WebDAV sync ok: rev={} uploaded={} applied={} pulled={} pushed={}",
+                                            res.revision,
+                                            res.uploaded,
+                                            res.applied_local,
+                                            res.pulled_changes,
+                                            res.pushed_changes
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    if err.starts_with("WEBDAV_BACKUP_BUSY:") {
+                                        if debounced {
+                                            sync_state.mark_webdav_sync_dirty();
+                                        }
+                                    } else {
+                                        let wait = if err.starts_with(system::webdav::ERR_PASSWORD_REQUIRED_PREFIX) {
+                                            Duration::from_secs(15 * 60)
+                                        } else {
+                                            Duration::from_secs(5 * 60)
+                                        };
+                                        last_error_attempt = Some((std::time::Instant::now(), wait));
+                                        tracing::warn!("Scheduled WebDAV sync failed: {err}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            });
+
             // 6. Batched filtering log & stats emitter (every 150ms)
             let app_emit = app.handle().clone();
             let log_bus = state_for_setup.log_bus.clone();
@@ -567,6 +619,8 @@ pub fn run() {
             commands::webdav_list_backups,
             commands::webdav_restore_backup,
             commands::webdav_delete_backup,
+            commands::webdav_sync_now,
+            commands::webdav_reset_sync_baseline,
             commands::clear_dns_cache,
             commands::get_dns_status,
             commands::apply_system_dns_port53,

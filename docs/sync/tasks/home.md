@@ -28,6 +28,40 @@
 
 <!-- 主对话在此行下方顶部追加新任务卡 -->
 
+## [T-20261231-09] Home 端新增 WebDAV 双向智能同步（`/control/webdav/sync`、墓碑合并、白名单只读落地与控制台 UI）
+- **状态**：VERIFIED（2027-01-01 总控复核与返修终验通过：26 lib + 3 E2E + 11/11 实机冒烟 + OpenWrt `--no-default-features` 全绿、未勾选基线隔离补全、`adgod-home.exe` `19,509,248 B`，版本冻结 `1.0.1`）
+- **优先级**：P1
+- **前置依赖**：无（契约已写入 `PROTOCOL.md` §11，与 Desktop / Android 并行开发）
+- **目标与背景**：在现有 §10 WebDAV 历史快照备份/恢复基础上，为 `AdGod Home` 新增**双向智能同步**能力：与 Desktop / Android 共享同一 WebDAV 目录中的 `adgod-sync-state[.adgod.enc].json`，对 DNS 过滤器/DNS 用户规则/可选 DNS 上游实现三方基线 + LWW-Element-Set 墓碑合并，对 `allowlist` 实现安全只读拉取落地（不污染 `user_rules` 且不篡改云端），对 HTTP 专有分区原样透传，并补齐 `/control/webdav/sync` 接口、定时与变更防抖后台调度及内嵌 Web 控制台 UI。
+- **明确改动范围**（仅限 `home/` 与 `docs/sync/reports/home.md`；零新增外部 crate，离线 `--offline` 可编译）：
+  1. **`home/src/config/models.rs`**：
+     - 向后兼容扩展 `WebDavConfig`，新增 `WebDavSyncScope`（`subscriptions: true`, `user_rules: true`, `allowlist: true`, `dns_filters: true`, `dns_user_rules: true`, `dns_upstreams: false`, `stealth: true`）与 `sync_enabled`, `sync_interval_minutes`（默认 `15`，范围 `5..=1440`）, `sync_device_id`, `sync_scope`, `last_sync_at`, `last_sync_status`, `last_sync_error`, `last_sync_revision`, `last_sync_etag`（全部 `#[serde(default)]` + `camelCase`）。
+     - 在 `FilteringConfig` 新增 `#[serde(default)] pub synced_allowlist: Vec<String>`（专用于存放从云端 `allowlist` 只读拉取的放行域名，不混入 `user_rules`）；在过滤引擎编译时（`home/src/filter/` 或 `filter_store.compile_into`）将 `synced_allowlist` 中有效域名编译为 `@@||<domain>^` 放行规则。
+  2. **`home/src/storage/webdav.rs`（或拆分 `home/src/storage/webdav_sync.rs`）**：
+     - 实现 §11.2–§11.6 完整同步引擎（复用现有 `ring` 加密信封、`MKCOL`/局域网 `no_proxy()`/公网 `dns.upstream_proxy`/自签 TLS 与 16 MB 下载上限）：
+       - 远程文件 `adgod-sync-state.json` / `adgod-sync-state.adgod.enc.json`（严格执行加密防分叉、缺密返回 `needsPassword: true`、明文迁加密成功后再删旧明文）。
+       - 本地私有基线文件 `<data_dir>/webdav_sync_baseline.json`（含 `remoteFingerprint` 切换检测，不写入备份/YAML 导出）。
+       - 严格遵循 §11.5 Home 能力矩阵：`dnsFilters`（`filtering.filters`）、`dnsUserRules`（`filtering.user_rules`）、`dnsUpstreams`（`dns.upstream_dns`，默认关）双向三方差分 + LWW 墓碑合并与 90 天墓碑 GC；`allowlist`（勾选且 `!inverted` 时）只读拉取更新 `filtering.synced_allowlist` 且**上传时原样透传云端 `sections.allowlist` 不修改/不生墓碑**；`subscriptions`、`userRules`、`stealth` **原样透传云端不修改**；首次同步防复活规则、内置过滤器墓碑降级保护、无差异跳过 `PUT`、`ETag`/`If-Match` `412` 重拉重并重试 1 次（`501` 降级无条件 `PUT` 一次）。
+       - 严禁覆盖 `webdav`/`auth`/`tls`/`http`/`initialized`/`clients`/`rewrites`/`blocked_services`；远端拉取变更落地后立即持久化并调用 `filter_store.compile_into` 与 `pipeline.reload_from_config()` 热重载过滤与 DNS 引擎。
+  3. **`home/src/web/api_control.rs`、`home/src/web/mod.rs`、`home/src/lib.rs`**：
+     - 扩展 `GET/POST /control/webdav/config`（脱敏视图 `WebDavConfigView` 与更新结构 `WebDavConfigUpdate` 纳入全部 `sync*` 字段；`export_full_backup` 继续抹除密码与 `sync_device_id`）。
+     - 新增管理员鉴权接口：`POST /control/webdav/sync`（请求 `{ encryptionPassword?: string }`，返回 `WebDavSyncResult`，缺密/错密返回 `needsPassword: true`）与 `POST /control/webdav/sync/reset`（清空本地基线与同步游标，不动远端）。
+     - 在 `AppState` 新增轻量 `sync_dirty_at` 变更标记：当管理接口修改 `filtering.filters` / `filtering.user_rules` / `dns.upstream_dns` 且 `webdav.enabled && webdav.sync_enabled` 时打标；在 `spawn_background_tasks` 复用 `state.webdav_lock` 同时驱动周期同步（`sync_interval_minutes`，普通错误退避 5min / 缺密 15min）与本地变更 `10–15s` 防抖自动同步。
+  4. **内嵌 Web 控制台**（`home/web/src/pages/settings.ts`、`home/web/src/i18n.ts`、`home/web/src/styles/main.css`）：
+     - 在设置页现有 WebDAV 卡片内新增 **WebDAV 双向云同步** 区块（严格品牌名 `AdGod Home`、主色 `#67B279`、中英双语、深浅色、零外部 CDN）：
+       - 同步状态条（上次同步时间、状态、修订号 `#N`、错误提示）；
+       - 「启用自动双向同步」开关与「同步间隔（分钟 `5–1440`）」；
+       - 「同步内容范围」复选区：清晰可勾选 `DNS 过滤列表`、`DNS 自定义规则`、`站点白名单（只读生效）`、`DNS 上游服务器（默认关闭，防与客户端形成环路）`，并以浅色提示说明 `HTTP 订阅 / 页面规则 / 隐身模式` 将在云端原样保留供 Desktop / Android 使用；
+       - 「立即同步」按钮（缺密时弹原生 `<dialog>` 输密码重试）与「重置本地基线」按钮（原生 `<dialog>` 二次确认）。
+  5. **测试**：新增单测（§11 合并、首次防复活、墓碑删除/重加/GC、Home 透传不损 Desktop/Android HTTP 分区、`allowlist` 只读编译放行不混 `user_rules`、`ETag` `412` 重试）及 `home/tests/integration_e2e.rs` 本地回环 mock WebDAV 双向同步端到端测试。
+- **跨端契约对齐**：严格遵循 [PROTOCOL.md](../PROTOCOL.md) §4、§10 与 §11。
+- **验收标准**：
+  1. `python e:\WorkSpace\AdGod\home\web\build.py` 成功且零外部 CDN 引用。
+  2. `cargo test --offline --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --lib --release -j 1` 与 `--test integration_e2e --release -j 1` 全绿；`cargo check --offline --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --no-default-features --release -j 1` 零错误。
+  3. 重编 `home/target/release/adgod-home.exe` 并绕过系统代理 `127.0.0.1:7890` 做单二进制冒烟测试（验证 `/control/webdav/sync`、`sync/reset`、热重载与内嵌 UI），清理临时目录与进程。
+  4. 在 `docs/sync/reports/home.md` 顶部写入 `[T-20261231-09]` 回执并回报总控。
+- **构建与版本要求**：构建更新 `home/web/dist/*` 与 `home/target/release/adgod-home.exe`；**严禁修改版本号**（冻结 `1.0.1`）。
+
 ## [T-20261227-07] Home 端新增 WebDAV 云端备份与恢复
 - **状态**：VERIFIED（2026-12-31 总控抽查验收通过：`adgod-home.exe` `18,667,520 B`、22 lib + 2 E2E + 12/12 实机冒烟全绿、版本冻结 `1.0.1`）
 - **优先级**：P1

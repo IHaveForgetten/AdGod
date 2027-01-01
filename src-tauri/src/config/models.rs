@@ -615,6 +615,42 @@ fn default_webdav_max_backups() -> u32 {
     10
 }
 
+fn default_webdav_sync_interval_minutes() -> u32 {
+    15
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebDavSyncScope {
+    #[serde(default = "default_true")]
+    pub subscriptions: bool,
+    #[serde(default = "default_true")]
+    pub user_rules: bool,
+    #[serde(default = "default_true")]
+    pub allowlist: bool,
+    #[serde(default = "default_true")]
+    pub dns_filters: bool,
+    #[serde(default = "default_true")]
+    pub dns_user_rules: bool,
+    pub dns_upstreams: bool,
+    #[serde(default = "default_true")]
+    pub stealth: bool,
+}
+
+impl Default for WebDavSyncScope {
+    fn default() -> Self {
+        Self {
+            subscriptions: true,
+            user_rules: true,
+            allowlist: true,
+            dns_filters: true,
+            dns_user_rules: true,
+            dns_upstreams: false,
+            stealth: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WebDavSettings {
@@ -634,6 +670,17 @@ pub struct WebDavSettings {
     pub last_backup_at: Option<String>,
     pub last_backup_status: Option<String>,
     pub last_backup_error: Option<String>,
+    pub sync_enabled: bool,
+    #[serde(default = "default_webdav_sync_interval_minutes")]
+    pub sync_interval_minutes: u32,
+    pub sync_device_id: String,
+    #[serde(default)]
+    pub sync_scope: WebDavSyncScope,
+    pub last_sync_at: Option<String>,
+    pub last_sync_status: Option<String>,
+    pub last_sync_error: Option<String>,
+    pub last_sync_revision: u64,
+    pub last_sync_etag: Option<String>,
 }
 
 impl Default for WebDavSettings {
@@ -652,6 +699,15 @@ impl Default for WebDavSettings {
             last_backup_at: None,
             last_backup_status: None,
             last_backup_error: None,
+            sync_enabled: false,
+            sync_interval_minutes: default_webdav_sync_interval_minutes(),
+            sync_device_id: String::new(),
+            sync_scope: WebDavSyncScope::default(),
+            last_sync_at: None,
+            last_sync_status: None,
+            last_sync_error: None,
+            last_sync_revision: 0,
+            last_sync_etag: None,
         }
     }
 }
@@ -731,5 +787,37 @@ mod tests {
         assert!(parsed.webdav.last_backup_at.is_none());
         assert!(parsed.webdav.last_backup_status.is_none());
         assert!(parsed.webdav.last_backup_error.is_none());
+        assert!(!parsed.webdav.sync_enabled);
+        assert_eq!(parsed.webdav.sync_interval_minutes, 15);
+        assert!(parsed.webdav.sync_device_id.is_empty());
+        assert!(parsed.webdav.sync_scope.subscriptions);
+        assert!(parsed.webdav.sync_scope.user_rules);
+        assert!(parsed.webdav.sync_scope.allowlist);
+        assert!(parsed.webdav.sync_scope.dns_filters);
+        assert!(parsed.webdav.sync_scope.dns_user_rules);
+        assert!(!parsed.webdav.sync_scope.dns_upstreams);
+        assert!(parsed.webdav.sync_scope.stealth);
+        assert!(parsed.webdav.last_sync_at.is_none());
+        assert_eq!(parsed.webdav.last_sync_revision, 0);
+        assert!(parsed.webdav.last_sync_etag.is_none());
+    }
+
+    #[test]
+    fn legacy_webdav_v10_defaults_sync_fields() {
+        let legacy_dav = r#"{
+            "enabled": true,
+            "serverUrl": "https://dav.example.com/dav",
+            "remoteDir": "/AdGod",
+            "autoBackupEnabled": true,
+            "autoBackupIntervalHours": 12,
+            "maxRemoteBackups": 5
+        }"#;
+        let parsed: WebDavSettings = serde_json::from_str(legacy_dav).unwrap();
+        assert!(parsed.enabled);
+        assert!(!parsed.sync_enabled);
+        assert_eq!(parsed.sync_interval_minutes, 15);
+        assert!(!parsed.sync_scope.dns_upstreams);
+        assert!(parsed.sync_scope.subscriptions);
+        assert!(parsed.sync_scope.stealth);
     }
 }

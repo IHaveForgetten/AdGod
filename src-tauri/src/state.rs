@@ -32,6 +32,7 @@ pub struct AppState {
     pub windivert: WinDivertEngine,
     pub filters_updating: Arc<AtomicBool>,
     pub webdav_backing_up: Arc<AtomicBool>,
+    pub webdav_sync_dirty_at: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     pub frontend_ready: Arc<AtomicBool>,
     pub window_show_gen: Arc<AtomicU64>,
     pub bridge: BridgeServer,
@@ -132,6 +133,7 @@ impl AppState {
         let windivert = WinDivertEngine::new();
         let filters_updating = Arc::new(AtomicBool::new(false));
         let webdav_backing_up = Arc::new(AtomicBool::new(false));
+        let webdav_sync_dirty_at = Arc::new(std::sync::Mutex::new(None));
         let frontend_ready = Arc::new(AtomicBool::new(false));
         let window_show_gen = Arc::new(AtomicU64::new(0));
         let bridge = BridgeServer::new();
@@ -151,6 +153,7 @@ impl AppState {
             windivert,
             filters_updating,
             webdav_backing_up,
+            webdav_sync_dirty_at,
             frontend_ready,
             window_show_gen,
             bridge,
@@ -198,6 +201,30 @@ impl AppState {
 
     pub fn current_window_show_gen(&self) -> u64 {
         self.window_show_gen.load(Ordering::SeqCst)
+    }
+
+    pub fn mark_webdav_sync_dirty(&self) {
+        if let Ok(mut guard) = self.webdav_sync_dirty_at.lock() {
+            *guard = Some(std::time::Instant::now());
+        }
+    }
+
+    pub fn clear_webdav_sync_dirty(&self) {
+        if let Ok(mut guard) = self.webdav_sync_dirty_at.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn take_due_webdav_sync_debounce(&self, delay: std::time::Duration) -> bool {
+        if let Ok(mut guard) = self.webdav_sync_dirty_at.lock() {
+            if let Some(ts) = *guard {
+                if ts.elapsed() >= delay {
+                    *guard = None;
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Update the auto-detected upstream proxy in memory & rebuild HTTP client ONLY when it changes.
@@ -347,12 +374,28 @@ impl AppState {
     }
 
     pub fn save_and_sync(&self, next: AppSettings) -> Result<AppSettings, String> {
+        self.save_and_sync_inner(next, true)
+    }
+
+    pub fn save_and_sync_without_dirty(&self, next: AppSettings) -> Result<AppSettings, String> {
+        self.save_and_sync_inner(next, false)
+    }
+
+    fn save_and_sync_inner(&self, next: AppSettings, mark_dirty: bool) -> Result<AppSettings, String> {
         let prev = self.snapshot_settings();
         let adblock_changed = serde_json::to_vec(&prev.ad_blocker).ok()
             != serde_json::to_vec(&next.ad_blocker).ok();
         let dns_rules_changed = serde_json::to_vec(&prev.dns.dns_filters).ok()
             != serde_json::to_vec(&next.dns.dns_filters).ok()
             || prev.dns.dns_user_rules != next.dns.dns_user_rules;
+        let dns_servers_changed = serde_json::to_vec(&prev.dns.servers).ok()
+            != serde_json::to_vec(&next.dns.servers).ok();
+        let stealth_sync_changed = prev.stealth.enabled != next.stealth.enabled
+            || prev.stealth.block_trackers != next.stealth.block_trackers
+            || prev.stealth.strip_tracking_params != next.stealth.strip_tracking_params
+            || prev.stealth.send_dnt != next.stealth.send_dnt
+            || prev.stealth.hide_referer != next.stealth.hide_referer
+            || prev.stealth.block_webrtc != next.stealth.block_webrtc;
 
         save_settings(&self.data_dir, &next).map_err(|e| format!("保存配置失败: {e}"))?;
         if let Ok(mut guard) = self.settings.write() {
@@ -367,6 +410,13 @@ impl AppState {
             self.dns.update_settings_only(&next);
         }
         self.proxy_ctx.rebuild_upstream_proxy(&next);
+        if mark_dirty
+            && next.webdav.enabled
+            && next.webdav.sync_enabled
+            && (adblock_changed || dns_rules_changed || dns_servers_changed || stealth_sync_changed)
+        {
+            self.mark_webdav_sync_dirty();
+        }
         Ok(next)
     }
 }
@@ -418,6 +468,7 @@ mod tests {
             windivert: WinDivertEngine::new(),
             filters_updating: Arc::new(AtomicBool::new(false)),
             webdav_backing_up: Arc::new(AtomicBool::new(false)),
+            webdav_sync_dirty_at: Arc::new(std::sync::Mutex::new(None)),
             frontend_ready: Arc::new(AtomicBool::new(false)),
             window_show_gen: Arc::new(AtomicU64::new(0)),
             bridge: BridgeServer::new(),

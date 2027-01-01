@@ -51,6 +51,7 @@ pub struct AppState {
     pub auth: AuthManager,
     pub web_reload: Arc<Notify>,
     pub webdav_lock: Arc<tokio::sync::Mutex<()>>,
+    pub sync_dirty_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl AppState {
@@ -60,6 +61,18 @@ impl AppState {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             n.notify_one();
         });
+    }
+
+    pub fn mark_sync_dirty(&self) {
+        let cfg = self.config.snapshot();
+        if cfg.initialized && cfg.webdav.enabled && cfg.webdav.sync_enabled {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(1);
+            self.sync_dirty_ms
+                .store(now_ms, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 
@@ -132,6 +145,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/control/webdav/list", get(api_control::webdav_list))
         .route("/control/webdav/restore", post(api_control::webdav_restore))
         .route("/control/webdav/delete", post(api_control::webdav_delete))
+        .route("/control/webdav/sync", post(api_control::webdav_sync_now))
+        .route("/control/webdav/sync/reset", post(api_control::webdav_sync_reset))
         // Embedded Web UI fallback
         .fallback(serve_static)
         .layer(CompressionLayer::new())

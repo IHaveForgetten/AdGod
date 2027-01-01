@@ -8,6 +8,18 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 @Serializable
+data class WebDavSyncScope(
+    val subscriptions: Boolean = true,
+    val userRules: Boolean = true,
+    val allowlist: Boolean = true,
+    val dnsFilters: Boolean = true,
+    val dnsUserRules: Boolean = true,
+    // Disabled by default to avoid DNS loop when Desktop/Android point to a LAN AdGod Home instance.
+    val dnsUpstreams: Boolean = false,
+    val stealth: Boolean = true
+)
+
+@Serializable
 data class WebDavSettings(
     val enabled: Boolean = false,
     val serverUrl: String = "",
@@ -21,7 +33,17 @@ data class WebDavSettings(
     val maxRemoteBackups: Int = 10,
     val lastBackupAt: String? = null,
     val lastBackupStatus: String? = null,
-    val lastBackupError: String? = null
+    val lastBackupError: String? = null,
+    // Bidirectional smart sync extension (PROTOCOL.md §11.1) — backward-compatible defaults.
+    val syncEnabled: Boolean = false,
+    val syncIntervalMinutes: Int = 15,
+    val syncDeviceId: String = "",
+    val syncScope: WebDavSyncScope = WebDavSyncScope(),
+    val lastSyncAt: String? = null,
+    val lastSyncStatus: String? = null,
+    val lastSyncError: String? = null,
+    val lastSyncRevision: Long = 0L,
+    val lastSyncEtag: String? = null
 )
 
 @Serializable
@@ -42,6 +64,28 @@ object WebDavPaths {
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)
 
     const val MAX_REMOTE_BACKUPS_LIMIT = 100
+    const val SYNC_STATE_PLAIN_FILE = "adgod-sync-state.json"
+    const val SYNC_STATE_ENCRYPTED_FILE = "adgod-sync-state.adgod.enc.json"
+    const val MIN_SYNC_INTERVAL_MINUTES = 5
+    const val MAX_SYNC_INTERVAL_MINUTES = 1440
+    const val MAX_SYNC_DOWNLOAD_BYTES = 32 * 1024 * 1024
+
+    fun clampSyncIntervalMinutes(value: Int): Int =
+        value.coerceIn(MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES)
+
+    fun buildSyncFileName(encrypted: Boolean): String =
+        if (encrypted) SYNC_STATE_ENCRYPTED_FILE else SYNC_STATE_PLAIN_FILE
+
+    fun isAllowedSyncFileName(fileName: String): Boolean =
+        fileName == SYNC_STATE_PLAIN_FILE || fileName == SYNC_STATE_ENCRYPTED_FILE
+
+    fun buildRemoteSyncFileUrl(serverUrl: String, remoteDir: String, encrypted: Boolean): String {
+        val dirUrl = buildRemoteDirUrl(serverUrl, remoteDir)
+        return "$dirUrl${buildSyncFileName(encrypted)}"
+    }
+
+    fun remoteFingerprint(serverUrl: String, remoteDir: String): String =
+        "${normalizeServerUrl(serverUrl).getOrThrow()}|${normalizeRemoteDir(remoteDir).getOrThrow()}"
 
     fun normalizeServerUrl(raw: String): Result<String> = runCatching {
         val clean = raw.trimStart { it == '\uFEFF' || it.isWhitespace() }.trimEnd()

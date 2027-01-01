@@ -26,6 +26,7 @@ import type {
   WebDavDeleteResult,
   WebDavRestoreResult,
   WebDavSettings,
+  WebDavSyncResult,
   WebDavTestResult,
 } from "../types/ipc";
 import { FluentToggle } from "../components/FluentToggle";
@@ -66,6 +67,8 @@ interface SettingsPageProps {
     decryptionPassword?: string
   ) => Promise<WebDavRestoreResult | null>;
   onWebDavDeleteBackup: (fileName: string) => Promise<WebDavDeleteResult | null>;
+  onWebDavSyncNow: (encryptionPassword?: string) => Promise<WebDavSyncResult>;
+  onWebDavResetSyncBaseline: () => Promise<boolean>;
 }
 
 type SettingsTab = "general" | "network" | "support";
@@ -101,6 +104,8 @@ export function SettingsPage({
   onWebDavListBackups,
   onWebDavRestoreBackup,
   onWebDavDeleteBackup,
+  onWebDavSyncNow,
+  onWebDavResetSyncBaseline,
 }: SettingsPageProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
   const { settings, certStatus, chainedUpstream, windivertStatus } = snapshot;
@@ -380,6 +385,8 @@ export function SettingsPage({
             onListBackups={onWebDavListBackups}
             onRestoreBackup={onWebDavRestoreBackup}
             onDeleteBackup={onWebDavDeleteBackup}
+            onSyncNow={onWebDavSyncNow}
+            onResetSyncBaseline={onWebDavResetSyncBaseline}
           />
         </div>
       )}

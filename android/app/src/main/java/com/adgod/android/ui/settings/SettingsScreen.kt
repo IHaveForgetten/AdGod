@@ -64,6 +64,7 @@ import com.adgod.core.model.OutboundProtocol
 import com.adgod.core.model.ProxyConflictMode
 import com.adgod.core.model.ThemeMode
 import com.adgod.core.model.WebDavSettings
+import com.adgod.core.model.WebDavSyncResult
 import com.adgod.core.net.proxy.OutboundDialer
 import com.adgod.core.net.webdav.WebDavClient
 import com.adgod.core.net.webdav.WebDavUploadResult
@@ -86,7 +87,11 @@ fun SettingsScreen(
     },
     onWebDavRestore: suspend (String, String?, WebDavSettings) -> Result<String> = { _, _, _ ->
         Result.failure(IllegalStateException("WebDAV not configured"))
-    }
+    },
+    onWebDavSync: suspend (WebDavSettings, String?) -> WebDavSyncResult = { _, _ ->
+        WebDavSyncResult(ok = false, error = "WebDAV sync not configured")
+    },
+    onWebDavResetSyncBaseline: suspend () -> Unit = {}
 ) {
     val s = appStrings()
     val context = LocalContext.current
@@ -275,7 +280,9 @@ fun SettingsScreen(
                 webDavClient = webDavClient,
                 onSaveSettings = onWebDavSave,
                 onPerformBackup = onWebDavBackup,
-                onRestoreBackup = onWebDavRestore
+                onRestoreBackup = onWebDavRestore,
+                onPerformSync = onWebDavSync,
+                onResetSyncBaseline = onWebDavResetSyncBaseline
             )
             AdGodHairlineDivider(modifier = Modifier.padding(horizontal = 20.dp))
         }

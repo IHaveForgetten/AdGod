@@ -27,6 +27,16 @@ interface ClientImportProfileResp {
   clientRegistered: boolean;
 }
 
+interface WebDavSyncScope {
+  subscriptions: boolean;
+  userRules: boolean;
+  allowlist: boolean;
+  dnsFilters: boolean;
+  dnsUserRules: boolean;
+  dnsUpstreams: boolean;
+  stealth: boolean;
+}
+
 interface WebDavConfigView {
   enabled: boolean;
   serverUrl: string;
@@ -41,6 +51,29 @@ interface WebDavConfigView {
   lastBackupAt?: string | null;
   lastBackupStatus?: string | null;
   lastBackupError?: string | null;
+  syncEnabled: boolean;
+  syncIntervalMinutes: number;
+  syncDeviceId?: string;
+  syncScope: WebDavSyncScope;
+  lastSyncAt?: string | null;
+  lastSyncStatus?: string | null;
+  lastSyncError?: string | null;
+  lastSyncRevision: number;
+}
+
+interface WebDavSyncResult {
+  ok: boolean;
+  revision: number;
+  encrypted: boolean;
+  uploaded: boolean;
+  appliedLocal: boolean;
+  pulledChanges: number;
+  pushedChanges: number;
+  tombstonesPruned: number;
+  syncedAt: string;
+  remoteFileName: string;
+  needsPassword: boolean;
+  error?: string | null;
 }
 
 interface WebDavBackupEntry {
@@ -197,6 +230,22 @@ export async function renderSettingsPage(
       lastBackupAt: null,
       lastBackupStatus: null,
       lastBackupError: null,
+      syncEnabled: false,
+      syncIntervalMinutes: 15,
+      syncDeviceId: "",
+      syncScope: {
+        subscriptions: true,
+        userRules: true,
+        allowlist: true,
+        dnsFilters: true,
+        dnsUserRules: true,
+        dnsUpstreams: false,
+        stealth: true,
+      },
+      lastSyncAt: null,
+      lastSyncStatus: null,
+      lastSyncError: null,
+      lastSyncRevision: 0,
     })),
   ]);
   let tokens: any[] = tokensData.tokens || [];
@@ -408,6 +457,43 @@ export async function renderSettingsPage(
           </thead>
           <tbody id="wd-tbody"></tbody>
         </table>
+      </div>
+
+      <div class="webdav-sync-section" id="webdav-sync-section">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <h4 class="card-title">${esc(t("wdSyncTitle"))}</h4>
+            <div class="muted small mt-1">${esc(t("wdSyncSubtitle"))}</div>
+          </div>
+          <span class="badge ${wdCfg.syncEnabled ? "badge-ok" : "badge-muted"}" id="wd-sync-badge">${esc(wdCfg.syncEnabled ? t("wdSyncAutoBadge") : t("wdSyncManualBadge"))}</span>
+        </div>
+
+        <div class="webdav-status-bar mb-2" id="wd-sync-status-bar"></div>
+
+        <div class="grid-2 mb-2" style="align-items:center;">
+          <label class="switch small"><input type="checkbox" id="wd-sync-enabled" ${wdCfg.syncEnabled ? "checked" : ""} /><span>${esc(t("wdSyncEnabled"))}</span></label>
+          <div class="field" style="margin-bottom:0;">
+            <label for="wd-sync-interval">${esc(t("wdSyncInterval"))}</label>
+            <input class="input mono" id="wd-sync-interval" type="number" min="5" max="1440" value="${wdCfg.syncIntervalMinutes || 15}" />
+          </div>
+        </div>
+
+        <div class="small fw-600 secondary mb-1">${esc(t("wdSyncScopeTitle"))}</div>
+        <div class="webdav-scope-grid mb-2">
+          <label class="webdav-scope-item"><input type="checkbox" id="wd-scope-dns-filters" ${wdCfg.syncScope?.dnsFilters !== false ? "checked" : ""} /><span>${esc(t("wdSyncScopeDnsFilters"))}</span></label>
+          <label class="webdav-scope-item"><input type="checkbox" id="wd-scope-dns-rules" ${wdCfg.syncScope?.dnsUserRules !== false ? "checked" : ""} /><span>${esc(t("wdSyncScopeDnsRules"))}</span></label>
+          <label class="webdav-scope-item"><input type="checkbox" id="wd-scope-allowlist" ${wdCfg.syncScope?.allowlist !== false ? "checked" : ""} /><span>${esc(t("wdSyncScopeAllowlist"))}</span></label>
+          <label class="webdav-scope-item"><input type="checkbox" id="wd-scope-dns-upstreams" ${wdCfg.syncScope?.dnsUpstreams ? "checked" : ""} /><span>${esc(t("wdSyncScopeDnsUpstreams"))}</span></label>
+        </div>
+
+        <div class="notice small muted mb-2">${esc(t("wdSyncPassthroughNote"))}</div>
+
+        <div class="row mb-1">
+          <button type="button" class="btn btn-primary btn-sm" id="wd-sync-now">${esc(t("wdSyncNow"))}</button>
+          <button type="button" class="btn btn-sm" id="wd-sync-reset">${esc(t("wdSyncReset"))}</button>
+        </div>
+        <div class="small muted mb-2">${esc(t("wdSyncSaveHint"))}</div>
+        <div id="wd-sync-feedback" class="notice" style="display:none;"></div>
       </div>
     </div>
 
@@ -907,6 +993,28 @@ sh setup-dnsmasq.sh --mode restore</pre>
   const wdTestBtn = container.querySelector("#wd-test") as HTMLButtonElement;
   const wdBackupBtn = container.querySelector("#wd-backup-now") as HTMLButtonElement;
   const wdRefreshBtn = container.querySelector("#wd-refresh-list") as HTMLButtonElement;
+  const wdSyncBadge = container.querySelector("#wd-sync-badge") as HTMLElement;
+  const wdSyncStatusBar = container.querySelector("#wd-sync-status-bar") as HTMLElement;
+  const wdSyncEnabledCb = container.querySelector("#wd-sync-enabled") as HTMLInputElement;
+  const wdSyncIntervalInp = container.querySelector("#wd-sync-interval") as HTMLInputElement;
+  const wdScopeDnsFilters = container.querySelector("#wd-scope-dns-filters") as HTMLInputElement;
+  const wdScopeDnsRules = container.querySelector("#wd-scope-dns-rules") as HTMLInputElement;
+  const wdScopeAllowlist = container.querySelector("#wd-scope-allowlist") as HTMLInputElement;
+  const wdScopeDnsUpstreams = container.querySelector("#wd-scope-dns-upstreams") as HTMLInputElement;
+  const wdSyncNowBtn = container.querySelector("#wd-sync-now") as HTMLButtonElement;
+  const wdSyncResetBtn = container.querySelector("#wd-sync-reset") as HTMLButtonElement;
+  const wdSyncFeedback = container.querySelector("#wd-sync-feedback") as HTMLElement;
+
+  const setWdSyncFeedback = (msg: string, kind: "ok" | "warn" | "err" | "") => {
+    if (!msg) {
+      wdSyncFeedback.style.display = "none";
+      wdSyncFeedback.textContent = "";
+      return;
+    }
+    wdSyncFeedback.className = `notice ${kind}`;
+    wdSyncFeedback.textContent = msg;
+    wdSyncFeedback.style.display = "block";
+  };
 
   const setWdFeedback = (msg: string, kind: "ok" | "warn" | "err" | "") => {
     if (!msg) {
@@ -965,11 +1073,62 @@ sh setup-dnsmasq.sh --mode restore</pre>
       </div>
       ${errHtml}
     `;
+
+    const sc = cfg.syncScope || {
+      subscriptions: true,
+      userRules: true,
+      allowlist: true,
+      dnsFilters: true,
+      dnsUserRules: true,
+      dnsUpstreams: false,
+      stealth: true,
+    };
+    wdSyncBadge.className = `badge ${cfg.syncEnabled ? "badge-ok" : "badge-muted"}`;
+    wdSyncBadge.textContent = cfg.syncEnabled ? t("wdSyncAutoBadge") : t("wdSyncManualBadge");
+    wdSyncEnabledCb.checked = Boolean(cfg.syncEnabled);
+    wdSyncIntervalInp.value = String(cfg.syncIntervalMinutes || 15);
+    wdScopeDnsFilters.checked = sc.dnsFilters !== false;
+    wdScopeDnsRules.checked = sc.dnsUserRules !== false;
+    wdScopeAllowlist.checked = sc.allowlist !== false;
+    wdScopeDnsUpstreams.checked = Boolean(sc.dnsUpstreams);
+
+    const syncStBadge =
+      cfg.lastSyncStatus === "ok"
+        ? `<span class="badge badge-ok">${esc(t("wdStatusOk"))}</span>`
+        : cfg.lastSyncStatus === "error"
+        ? `<span class="badge badge-danger">${esc(t("wdStatusError"))}</span>`
+        : `<span class="badge badge-muted">—</span>`;
+    const syncLastText = cfg.lastSyncAt ? fmtDateTimeLocal(cfg.lastSyncAt) : t("wdSyncNever");
+    const syncErrHtml = cfg.lastSyncError
+      ? `<div class="small text-danger" style="width:100%;word-break:break-word;">${esc(cfg.lastSyncError)}</div>`
+      : "";
+    wdSyncStatusBar.innerHTML = `
+      <div class="row" style="gap:10px;">
+        <span class="secondary">${esc(t("wdSyncLast"))}:</span>
+        <span class="mono fw-600">${esc(syncLastText)}</span>
+        ${syncStBadge}
+      </div>
+      <div class="row" style="gap:8px;">
+        <span class="badge badge-info mono">${esc(t("wdSyncRevision"))} #${cfg.lastSyncRevision || 0}</span>
+        ${cfg.syncDeviceId ? `<span class="muted small mono">${esc(cfg.syncDeviceId)}</span>` : ""}
+      </div>
+      ${syncErrHtml}
+    `;
   };
 
   const buildWdPayload = () => {
     const rawInterval = parseInt(wdIntervalInp.value, 10);
     const rawMax = parseInt(wdMaxInp.value, 10);
+    const rawSyncInt = parseInt(wdSyncIntervalInp.value, 10);
+    const prevScope = wdCfg.syncScope || {
+      subscriptions: true,
+      userRules: true,
+      allowlist: true,
+      dnsFilters: true,
+      dnsUserRules: true,
+      dnsUpstreams: false,
+      stealth: true,
+    };
     const payload: Record<string, any> = {
       enabled: wdEnabledInp.checked,
       serverUrl: wdUrlInp.value.trim(),
@@ -981,6 +1140,17 @@ sh setup-dnsmasq.sh --mode restore</pre>
       maxRemoteBackups: Number.isNaN(rawMax) ? 10 : rawMax,
       clearPassword: wdClearPwCb.checked,
       clearEncryptionPassword: wdClearEncCb.checked,
+      syncEnabled: wdSyncEnabledCb.checked,
+      syncIntervalMinutes: Number.isNaN(rawSyncInt) ? 15 : rawSyncInt,
+      syncScope: {
+        subscriptions: prevScope.subscriptions !== false,
+        userRules: prevScope.userRules !== false,
+        allowlist: wdScopeAllowlist.checked,
+        dnsFilters: wdScopeDnsFilters.checked,
+        dnsUserRules: wdScopeDnsRules.checked,
+        dnsUpstreams: wdScopeDnsUpstreams.checked,
+        stealth: prevScope.stealth !== false,
+      },
     };
     if (!wdClearPwCb.checked && wdPwInp.value.length > 0) {
       payload.password = wdPwInp.value;
@@ -1250,6 +1420,151 @@ sh setup-dnsmasq.sh --mode restore</pre>
 
   wdRefreshBtn.addEventListener("click", () => {
     void refreshWdList(false);
+  });
+
+  const openSyncPasswordDialog = (errMsg?: string) => {
+    openDialog(
+      t("wdSyncPwdTitle"),
+      `
+      <div class="notice warn mb-2">${esc(t("wdSyncPwdHint"))}</div>
+      <div class="field">
+        <label for="wd-sync-dlg-pwd">${esc(t("wdRestorePwdLabel"))}</label>
+        <input class="input" id="wd-sync-dlg-pwd" type="password" autocomplete="off" required />
+      </div>
+      <div id="wd-sync-dlg-err" class="notice err mb-2" style="display:${errMsg ? "block" : "none"};">${esc(errMsg || "")}</div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-dlg-cancel>${esc(t("cancel"))}</button>
+        <button type="button" class="btn btn-primary" id="wd-sync-dlg-go">${esc(t("wdSyncPwdConfirm"))}</button>
+      </div>
+      `,
+      (dlg) => {
+        const pwdEl = dlg.querySelector("#wd-sync-dlg-pwd") as HTMLInputElement;
+        const errEl = dlg.querySelector("#wd-sync-dlg-err") as HTMLElement;
+        const goBtn = dlg.querySelector("#wd-sync-dlg-go") as HTMLButtonElement;
+        dlg.querySelector("[data-dlg-cancel]")?.addEventListener("click", () => dlg.close());
+        pwdEl.focus();
+        goBtn.addEventListener("click", async () => {
+          const pwd = pwdEl.value;
+          if (!pwd) {
+            errEl.textContent = t("wdSyncPwdHint");
+            errEl.style.display = "block";
+            pwdEl.focus();
+            return;
+          }
+          goBtn.disabled = true;
+          goBtn.textContent = t("wdBusy");
+          try {
+            const res = await runSyncRequest(pwd);
+            if (res) dlg.close();
+          } catch (e: any) {
+            errEl.textContent = e.message || "Sync failed";
+            errEl.style.display = "block";
+            pwdEl.focus();
+          } finally {
+            goBtn.disabled = false;
+            goBtn.textContent = t("wdSyncPwdConfirm");
+          }
+        });
+      }
+    );
+  };
+
+  const runSyncRequest = async (encryptionPassword?: string): Promise<WebDavSyncResult | null> => {
+    const body = encryptionPassword ? { encryptionPassword } : {};
+    const resp = await fetch("/control/webdav/sync", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const text = await resp.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { error: text };
+    }
+    try {
+      const latest = await apiFetch<WebDavConfigView>("/control/webdav/config");
+      syncWdConfigUi(latest);
+    } catch {
+      // ignore
+    }
+    if (!resp.ok) {
+      if (data?.needsPassword) {
+        if (encryptionPassword) {
+          throw new Error(data.error || "Incorrect decryption password");
+        }
+        setWdSyncFeedback(data.error || t("wdSyncPwdHint"), "warn");
+        openSyncPasswordDialog(data.error);
+        return null;
+      }
+      const msg = data?.error || `HTTP ${resp.status}`;
+      setWdSyncFeedback(msg, "err");
+      toast(msg, true);
+      return null;
+    }
+    const res = data as WebDavSyncResult;
+    const summary =
+      !res.uploaded && !res.appliedLocal
+        ? `${t("wdSyncNoop")} (#${res.revision})`
+        : `${t("wdSyncDone")} #${res.revision} (↓${res.pulledChanges} / ↑${res.pushedChanges}${res.tombstonesPruned > 0 ? `, GC ${res.tombstonesPruned}` : ""})`;
+    setWdSyncFeedback(summary, "ok");
+    toast(t("wdSyncDone"));
+    return res;
+  };
+
+  wdSyncNowBtn.addEventListener("click", async () => {
+    if (!wdCfg.serverUrl) {
+      toast(t("wdNotConfigured"), true);
+      setWdSyncFeedback(t("wdNotConfigured"), "warn");
+      return;
+    }
+    wdSyncNowBtn.disabled = true;
+    setWdSyncFeedback(t("wdBusy"), "");
+    try {
+      await runSyncRequest();
+    } catch (e: any) {
+      setWdSyncFeedback(e.message || "Sync failed", "err");
+      toast(e.message, true);
+    } finally {
+      wdSyncNowBtn.disabled = false;
+    }
+  });
+
+  wdSyncResetBtn.addEventListener("click", () => {
+    openDialog(
+      t("wdSyncResetTitle"),
+      `
+      <div class="notice warn mb-2">${esc(t("wdSyncResetWarn"))}</div>
+      <div id="wd-sync-reset-err" class="notice err mb-2" style="display:none;"></div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-dlg-cancel>${esc(t("cancel"))}</button>
+        <button type="button" class="btn btn-danger" id="wd-sync-reset-go">${esc(t("wdSyncResetConfirm"))}</button>
+      </div>
+      `,
+      (dlg) => {
+        const errEl = dlg.querySelector("#wd-sync-reset-err") as HTMLElement;
+        const goBtn = dlg.querySelector("#wd-sync-reset-go") as HTMLButtonElement;
+        dlg.querySelector("[data-dlg-cancel]")?.addEventListener("click", () => dlg.close());
+        goBtn.addEventListener("click", async () => {
+          goBtn.disabled = true;
+          try {
+            const res = await apiFetch<{ ok: boolean; config: WebDavConfigView }>("/control/webdav/sync/reset", {
+              method: "POST",
+            });
+            dlg.close();
+            syncWdConfigUi(res.config);
+            setWdSyncFeedback(t("wdSyncResetDone"), "ok");
+            toast(t("wdSyncResetDone"));
+          } catch (e: any) {
+            errEl.textContent = e.message || "Reset failed";
+            errEl.style.display = "block";
+            goBtn.disabled = false;
+          }
+        });
+      }
+    );
   });
 
   syncWdConfigUi(wdCfg);

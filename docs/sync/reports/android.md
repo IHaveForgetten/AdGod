@@ -4,6 +4,45 @@
 
 ---
 
+## [T-20261231-08] 2027-01-01 00:40 — Android 端新增 WebDAV 双向智能同步（含复核返修：内置墓碑二次同步防复活 + 基线分区隔离）
+- **Task ID**：`T-20261231-08`
+- **状态**：`DONE`（按要求未主动执行 `adb install`）
+- **版本与红线**：`AdGod for Android` `v1.0.1`（`versionCode = 10001`，未改动版本号）；保留 `android/gradle.properties`（`-XX:TieredStopAtLevel=1` 与 `org.gradle.parallel=false`）；零新增外部 Gradle 依赖；仅修改 `android/` 与本回执文件。
+- **改动文件清单**：
+  1. `android/core-model/src/main/kotlin/com/adgod/core/model/WebDavModels.kt`：
+     - 向后兼容新增 `WebDavSyncScope`（`subscriptions=true`、`userRules=true`、`allowlist=true`、`dnsFilters=true`、`dnsUserRules=true`、`dnsUpstreams=false`、`stealth=true`）。
+     - 向后兼容扩展 `WebDavSettings` 新增 `syncEnabled`、`syncIntervalMinutes`（默认 `15`，`5..1440`）、`syncDeviceId`、`syncScope`、`lastSyncAt`、`lastSyncStatus`、`lastSyncError`、`lastSyncRevision`、`lastSyncEtag`。
+     - `WebDavPaths` 新增 `SYNC_STATE_PLAIN_FILE`（`adgod-sync-state.json`）、`SYNC_STATE_ENCRYPTED_FILE`（`adgod-sync-state.adgod.enc.json`）、`MAX_SYNC_DOWNLOAD_BYTES`（32 MB）、`clampSyncIntervalMinutes`、`buildSyncFileName`、`isAllowedSyncFileName`、`buildRemoteSyncFileUrl`、`remoteFingerprint`（与 `BACKUP_FILE_REGEX` 严格互斥，互不干扰）。
+  2. `android/core-model/src/main/kotlin/com/adgod/core/model/WebDavSyncEngine.kt`（新建 + 复核返修）：
+     - 完整对齐 `PROTOCOL.md` §11.3–§11.5：`SyncStateDocument`（`format="adgod-sync-state"`、`syncVersion=1`、`tombstoneRetentionDays=90`）、`SyncBaselineStore`（含 `syncedScope: WebDavSyncScope? = null`）、`WebDavSyncResult`、UTC 定宽毫秒时间戳 `YYYY-MM-DDTHH:MM:SS.sssZ`、6 类严格 `canonicalKey`（`userRules`/`dnsUserRules` 保留大小写，其余规范小写，`dnsUpstreams` 为 `${protocol}|${endpoint}`）。
+     - 首次同步防复活、常规三方差分（新增/修改/墓碑删除/重加）、`(updatedAt, updatedBy)` + `deleted == true` 平手裁决、90 天墓碑 GC、未勾选分区原样透传、内置订阅/DNS 过滤器墓碑降级为 `enabled = false`、全协议 `doh`/`dot`/`doq`/`udp`/`tcp` 上游同步、无实质变更跳过 `PUT`、`syncedContentFingerprint` 供本地防抖监听；严格隔离 `webdav`、`appPolicies`、`outboundProxy`、`https`、Root CA 与 `adGodHome`。
+     - **复核返修 #1（内置墓碑防二次同步误复活）**：`buildLocalItemMap` 新增 `keepTombstonePredicate`；对 `subscriptions` 与 `dnsFilters` 中内置条目（`builtin == true` 或 `url.startsWith("builtin://")`）若基线为 `deleted = true` 且本机仍处于降级 `enabled = false`，保持原墓碑不变，仅当用户主动改回 `enabled = true` 才复活为 `deleted = false`。
+     - **复核返修 #2（未勾选分区不污染本地基线）**：新增 `maskBaselineForScope(doc, scope)` 与 `computeSync(..., baselineScope)`；本地保存基线时仅写入本次勾选分区并记录 `syncedScope`，当后续开启之前未勾选的分区（如 `dnsUpstreams: false -> true`）时自动按 `baseline = null`（首次同步防复活）安全合并，绝不误生墓碑删远端数据。
+  3. `android/core-net/src/main/kotlin/com/adgod/core/net/webdav/WebDavClient.kt` & `WebDavSyncClient.kt`（新建 + 复核返修）：
+     - `WebDavClient` 新增仅放行同步文件名的 `internal` 原始读写方法（`getRawSyncFile` 带 32MB 有界流读与 `ETag` 提取、`putRawSyncFile` 支持 `If-Match`、`deleteRawSyncFile`），复用 `openProtectedTcpSocket`、LAN `Proxy.NO_PROXY`、按需 `InsecureTlsHelper`、`MKCOL` 与 `WebDavCrypto`（§10.3 `PBKDF2-HMAC-SHA256` 200k + `AES-256-GCM` AAD `"adgod-backup-v1"`）。
+     - `WebDavSyncClient` 实现加密防分叉（无密遇云端加密返回 `needsPassword=true` 绝不新建明文；有密遇旧明文先加密 `PUT` 成功后再 `DELETE` 旧明文）、`ETag`/`If-Match` 乐观并发（`412 Precondition Failed` 自动重 `GET` 重并重试 1 次；`501` 降级无条件 `PUT` 一次）、与无变更跳过 `PUT`；传递 `baselineScope` 并以 `maskBaselineForScope` 保存新基线。
+  4. `android/app/src/main/java/com/adgod/android/AdGodApp.kt`：
+     - 注入 `webDavSyncClient` 与私有基线文件 `webdav_sync_baseline.json`（原子写，含 `remoteFingerprint` 切换检测，不写入备份/诊断包）。
+     - 与自动备份共用 `webDavBackupMutex` 防重入锁；实现 `performWebDavSync()`（拉取有变更立即热重载引擎并刷新通知，同步前更新 `lastObservedSyncFingerprint` 避免回环触发防抖）与 `resetWebDavSyncBaseline()`。
+     - 新增后台周期自动同步 `autoSyncLoop()`（按 `syncIntervalMinutes` 分钟调度，普通错误退避 5 分钟，缺密退避 15 分钟）与本地受同步配置变更 `12s` 防抖自动同步 `observeLocalChangesForSync()`。
+  5. `android/app/src/main/java/com/adgod/android/ui/settings/WebDavBackupSection.kt`、`SettingsScreen.kt`、`AdGodNavHost.kt`、`AppStrings.kt`：
+     - 新增中英双语 **WebDAV 双向智能同步** 区块（状态徽章 `OK`/`ERR`/`需密码` + 修订号 `#N`、`启用自动双向同步`、`同步间隔（分钟，5–1440）`、7 项「同步内容范围」开关[DNS 上游默认关并附防回环说明]、「立即同步」[缺密弹窗输入密码重试]、「重置本地同步基线」[二次确认不删云端]），完整保留下方历史快照备份/列表/恢复/删除功能（严格 `AdGod` / `AdGod for Android`、`#67B279`、v4.16 扁平视觉）。
+  6. **新增 JVM 单测**：
+     - `android/core-model/src/test/kotlin/com/adgod/core/model/WebDavSyncEngineTest.kt`（7 项）：旧 `WebDavSettings` 反序列化兼容与同步文件名互斥、首次同步防复活与远端标量优先、常规新增/修改/墓碑删除/重加/90 天 GC/无变更跳过 `PUT`、未勾选分区原样透传 + 内置过滤器降级保护 + 全协议 `doq` 同步、本机敏感与防火墙配置严格隔离、**内置订阅/DNS 过滤器二次同步保持墓碑不误复活直至用户改 `enabled=true`**、**`dnsUpstreams` 由关转开（masked 基线与 `baselineScope` 双向验证）不产生误删墓碑**。
+     - `android/core-net/src/test/kotlin/com/adgod/core/net/WebDavSyncNetTests.kt`（2 项）：本地回环 mock WebDAV 验证明文迁加密并删旧明文、无密/错密防分叉返回 `needsPassword=true`、无差异跳过 `PUT`、`ETag`/`If-Match` `412` 冲突重拉重并重试成功、`501` 无条件降级 `PUT`。
+- **单测、构建与产物摘要**：
+  - 全量命令：`.\gradlew.bat :core-model:test :core-engine:test :core-data:test :core-net:test :app:testDebugUnitTest :app:assembleDebug :app:compileReleaseKotlin --max-workers=2`
+  - 结果：`BUILD SUCCESSFUL in 2m 1s`，`GRADLE_EXIT=0`，`HS_ERR_COUNT=0`
+  - **准确单测统计（76 / 76 通过，0 失败，0 错误，0 跳过）**：`:core-model` `23`、`:core-engine` `9`、`:core-data` `4`、`:core-net` `34`、`:app` `6`
+  - **APK 产物**：
+    - 路径：`e:\WorkSpace\AdGod\android\app\build\outputs\apk\debug\app-debug.apk`
+    - 字节大小：`23,965,170` B
+    - SHA-256：`25d762ea715f4c84e1a8d1e37d89655f4974005e6fceab5e47f8a8ed9a22e042`
+    - `aapt2 dump badging`：`package: name='com.adgod.android' versionCode='10001' versionName='1.0.1'`、`application-label:'AdGod'`
+- **跨端问题**：无。
+
+---
+
 ## [T-20261231-05] 2026-12-31 22:08 — 按 Magisk / KernelSU (SukiSU) / APatch 官方规范全面重构 Root `su` 调用与系统 CA 模块脚本
 - **Task ID**：`T-20261231-05`
 - **状态**：`DONE`（按要求暂未主动执行 `adb install -r`）

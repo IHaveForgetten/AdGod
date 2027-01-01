@@ -223,6 +223,9 @@ pub fn validate_webdav_settings(cfg: &WebDavSettings, require_server: bool) -> R
     if normalized.auto_backup_interval_hours > 8760 {
         return Err("自动备份间隔不能超过 8760 小时".into());
     }
+    if !(5..=1440).contains(&normalized.sync_interval_minutes) {
+        return Err("自动同步间隔必须在 5..=1440 分钟范围内".into());
+    }
     Ok(normalized)
 }
 
@@ -885,7 +888,7 @@ fn apply_basic_auth(req: reqwest::RequestBuilder, cfg: &WebDavSettings) -> reqwe
     }
 }
 
-async fn send_webdav_request(
+pub(crate) async fn send_webdav_request(
     cfg: &WebDavSettings,
     proxy_url: Option<&str>,
     method: reqwest::Method,
@@ -922,7 +925,7 @@ async fn send_webdav_request(
     Err(format!("WebDAV 请求失败 ({method}): {last_err}"))
 }
 
-fn auth_or_status_error(action: &str, status: reqwest::StatusCode) -> String {
+pub(crate) fn auth_or_status_error(action: &str, status: reqwest::StatusCode) -> String {
     match status.as_u16() {
         401 => format!("{action} 失败：鉴权失败 (HTTP 401)，请检查用户名与密码/应用密码"),
         403 => format!("{action} 失败：权限不足 (HTTP 403)"),
@@ -1742,6 +1745,7 @@ mod tests {
             last_backup_at: None,
             last_backup_status: None,
             last_backup_error: None,
+            ..Default::default()
         };
 
         // 1. Test auth rejection with wrong password

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct FilterStore {
+    work_dir: PathBuf,
     filters_dir: PathBuf,
 }
 
@@ -14,7 +15,14 @@ impl FilterStore {
     pub fn new(work_dir: &Path) -> Self {
         let filters_dir = work_dir.join("filters");
         let _ = fs::create_dir_all(&filters_dir);
-        Self { filters_dir }
+        Self {
+            work_dir: work_dir.to_path_buf(),
+            filters_dir,
+        }
+    }
+
+    pub fn work_dir(&self) -> &Path {
+        &self.work_dir
     }
 
     fn cache_path(&self, id: &str, is_whitelist: bool) -> PathBuf {
@@ -65,6 +73,21 @@ impl FilterStore {
             let c = DnsFilterEngine::count_rules(&joined);
             counts.push(("user".to_string(), c));
             owned_sources.push(("user".to_string(), joined));
+        }
+
+        if !filtering.synced_allowlist.is_empty() {
+            let rules: Vec<String> = filtering
+                .synced_allowlist
+                .iter()
+                .filter_map(|d| normalize_allowlist_domain(d))
+                .map(|d| format!("@@||{d}^"))
+                .collect();
+            if !rules.is_empty() {
+                let joined = rules.join("\n");
+                let c = DnsFilterEngine::count_rules(&joined);
+                counts.push(("synced-allowlist".to_string(), c));
+                owned_sources.push(("synced-allowlist".to_string(), joined));
+            }
         }
 
         let refs: Vec<(&str, &str)> = owned_sources
@@ -175,6 +198,25 @@ impl FilterStore {
         let (total_rules, _) = self.compile_into(&saved.filtering, engine);
         Ok((updated_lists, total_rules))
     }
+}
+
+pub fn normalize_allowlist_domain(raw: &str) -> Option<String> {
+    let mut d = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    while let Some(rest) = d.strip_prefix("*.") {
+        d = rest.to_string();
+    }
+    if d.is_empty()
+        || !d.contains('.')
+        || d.len() > 253
+        || d.starts_with('.')
+        || d.contains("..")
+        || d.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '^' | '|' | '$' | '*' | '?' | '#')
+        })
+    {
+        return None;
+    }
+    Some(d)
 }
 
 enum DownloadResult {

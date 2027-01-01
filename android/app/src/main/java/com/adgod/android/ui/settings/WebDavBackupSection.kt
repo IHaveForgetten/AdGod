@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Warning
@@ -54,6 +55,8 @@ import com.adgod.android.ui.theme.appStrings
 import com.adgod.core.model.WebDavPaths
 import com.adgod.core.model.WebDavRemoteBackup
 import com.adgod.core.model.WebDavSettings
+import com.adgod.core.model.WebDavSyncResult
+import com.adgod.core.model.WebDavSyncScope
 import com.adgod.core.net.webdav.WebDavClient
 import com.adgod.core.net.webdav.WebDavUploadResult
 import kotlinx.coroutines.launch
@@ -66,7 +69,11 @@ fun WebDavBackupSection(
     webDavClient: WebDavClient,
     onSaveSettings: (WebDavSettings) -> Unit,
     onPerformBackup: suspend (WebDavSettings) -> Result<WebDavUploadResult>,
-    onRestoreBackup: suspend (fileName: String, decryptionPassword: String?, draft: WebDavSettings) -> Result<String>
+    onRestoreBackup: suspend (fileName: String, decryptionPassword: String?, draft: WebDavSettings) -> Result<String>,
+    onPerformSync: suspend (draft: WebDavSettings, passwordOverride: String?) -> WebDavSyncResult = { _, _ ->
+        WebDavSyncResult(ok = false, error = "WebDAV sync not configured")
+    },
+    onResetSyncBaseline: suspend () -> Unit = {}
 ) {
     val s = appStrings()
     val scope = rememberCoroutineScope()
@@ -85,6 +92,10 @@ fun WebDavBackupSection(
     var intervalHoursText by remember { mutableStateOf(webdav.autoBackupIntervalHours.toString()) }
     var maxBackupsText by remember { mutableStateOf(webdav.maxRemoteBackups.toString()) }
 
+    var syncEnabled by remember { mutableStateOf(webdav.syncEnabled) }
+    var syncIntervalMinutesText by remember { mutableStateOf(webdav.syncIntervalMinutes.toString()) }
+    var syncScope by remember { mutableStateOf(webdav.syncScope) }
+
     var isBusy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
@@ -93,6 +104,8 @@ fun WebDavBackupSection(
 
     var restoreTarget by remember { mutableStateOf<WebDavRemoteBackup?>(null) }
     var deleteTarget by remember { mutableStateOf<WebDavRemoteBackup?>(null) }
+    var showSyncPasswordDialog by remember { mutableStateOf(false) }
+    var showResetBaselineDialog by remember { mutableStateOf(false) }
 
     fun buildValidatedDraft(): Result<WebDavSettings> = runCatching {
         val cleanUrl = if (serverUrl.isBlank() && !enabled) {
@@ -105,6 +118,12 @@ fun WebDavBackupSection(
             ?: error(if (s.isZh) "备份间隔必须为 >= 1 的整数小时" else "Interval must be an integer >= 1 hour")
         val maxKeep = maxBackupsText.trim().toIntOrNull()?.takeIf { it in 0..WebDavPaths.MAX_REMOTE_BACKUPS_LIMIT }
             ?: error(if (s.isZh) "保留份数范围须为 0..100" else "Retention count must be 0..100")
+        val syncMinutes = syncIntervalMinutesText.trim().toIntOrNull()
+            ?.takeIf { it in WebDavPaths.MIN_SYNC_INTERVAL_MINUTES..WebDavPaths.MAX_SYNC_INTERVAL_MINUTES }
+            ?: error(
+                if (s.isZh) "同步间隔须为 5..1440 分钟的整数"
+                else "Sync interval must be an integer in 5..1440 minutes"
+            )
 
         webdav.copy(
             enabled = enabled,
@@ -116,7 +135,10 @@ fun WebDavBackupSection(
             encryptionPassword = encryptionPassword,
             autoBackupEnabled = autoBackupEnabled,
             autoBackupIntervalHours = interval,
-            maxRemoteBackups = maxKeep
+            maxRemoteBackups = maxKeep,
+            syncEnabled = syncEnabled,
+            syncIntervalMinutes = syncMinutes,
+            syncScope = syncScope
         )
     }
 
@@ -126,6 +148,9 @@ fun WebDavBackupSection(
         val interval = intervalHoursText.trim().toIntOrNull()?.takeIf { it >= 1 } ?: 24
         val maxKeep = maxBackupsText.trim().toIntOrNull()?.takeIf { it in 0..WebDavPaths.MAX_REMOTE_BACKUPS_LIMIT }
             ?: error(if (s.isZh) "保留份数范围须为 0..100" else "Retention count must be 0..100")
+        val syncMinutes = WebDavPaths.clampSyncIntervalMinutes(
+            syncIntervalMinutesText.trim().toIntOrNull() ?: 15
+        )
 
         webdav.copy(
             enabled = enabled,
@@ -137,13 +162,91 @@ fun WebDavBackupSection(
             encryptionPassword = encryptionPassword,
             autoBackupEnabled = autoBackupEnabled,
             autoBackupIntervalHours = interval,
-            maxRemoteBackups = maxKeep
+            maxRemoteBackups = maxKeep,
+            syncEnabled = syncEnabled,
+            syncIntervalMinutes = syncMinutes,
+            syncScope = syncScope
         )
     }
 
     fun setStatus(message: String, isError: Boolean = false) {
         feedback = message
         feedbackIsError = isError
+    }
+
+    fun triggerSync(passwordOverride: String? = null) {
+        scope.launch {
+            val draft = buildActionDraft().getOrElse {
+                setStatus(it.message ?: "Invalid WebDAV settings", isError = true)
+                return@launch
+            }
+            serverUrl = draft.serverUrl
+            remoteDir = draft.remoteDir
+            syncIntervalMinutesText = draft.syncIntervalMinutes.toString()
+            onSaveSettings(draft)
+            isBusy = true
+            setStatus(if (s.isZh) "正在执行双向同步…" else "Running bidirectional sync…")
+            val res = onPerformSync(draft, passwordOverride)
+            isBusy = false
+            if (res.ok) {
+                val uploadNote = if (res.uploaded) {
+                    if (s.isZh) "已上传" else "uploaded"
+                } else {
+                    if (s.isZh) "云端无差异跳过上传" else "no upload needed"
+                }
+                val pruneNote = if (res.tombstonesPruned > 0) {
+                    if (s.isZh) "，清理墓碑 ${res.tombstonesPruned}" else ", pruned ${res.tombstonesPruned}"
+                } else ""
+                setStatus(
+                    if (s.isZh) "同步完成（#${res.revision} · 拉取 ${res.pulledChanges} / 推送 ${res.pushedChanges} · $uploadNote$pruneNote）"
+                    else "Sync OK (#${res.revision} · pulled ${res.pulledChanges} / pushed ${res.pushedChanges} · $uploadNote$pruneNote)"
+                )
+            } else if (res.needsPassword) {
+                setStatus(res.error ?: s.webDavSyncPasswordHint, isError = true)
+                showSyncPasswordDialog = true
+            } else {
+                setStatus(
+                    if (s.isZh) "同步失败：${res.error}" else "Sync failed: ${res.error}",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    if (showSyncPasswordDialog) {
+        WebDavSyncPasswordDialog(
+            onDismiss = { showSyncPasswordDialog = false },
+            onConfirm = { pwd ->
+                showSyncPasswordDialog = false
+                triggerSync(passwordOverride = pwd)
+            }
+        )
+    }
+
+    if (showResetBaselineDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetBaselineDialog = false },
+            icon = { Icon(Icons.Outlined.Warning, contentDescription = null, tint = AdGodColors.TrackersAmber) },
+            title = { Text(s.webDavSyncResetTitle) },
+            text = { Text(s.webDavSyncResetBody, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = AdGodColors.PrimaryGreen),
+                    onClick = {
+                        showResetBaselineDialog = false
+                        scope.launch {
+                            isBusy = true
+                            onResetSyncBaseline()
+                            isBusy = false
+                            setStatus(if (s.isZh) "已重置本地同步基线（云端文件未受影响）" else "Local sync baseline reset")
+                        }
+                    }
+                ) { Text(s.webDavSyncResetBaseline) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetBaselineDialog = false }) { Text(s.cancel) }
+            }
+        )
     }
 
     restoreTarget?.let { target ->
@@ -512,6 +615,136 @@ fun WebDavBackupSection(
 
         AdGodHairlineDivider(modifier = Modifier.padding(vertical = 2.dp))
 
+        // Bidirectional Smart Sync block ([T-20261231-08], PROTOCOL.md §11)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                Icons.Outlined.Sync,
+                contentDescription = null,
+                tint = AdGodColors.PrimaryGreen,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(s.webDavSyncTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    s.webDavSyncSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (webdav.lastSyncAt != null || webdav.lastSyncStatus != null || webdav.lastSyncRevision > 0L) {
+            val syncOk = webdav.lastSyncStatus == "ok"
+            val needsPwd = webdav.lastSyncStatus == "needs_password"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StatusPill(
+                    text = when {
+                        syncOk -> "OK"
+                        needsPwd -> if (s.isZh) "需密码" else "PWD"
+                        webdav.lastSyncStatus == "error" -> "ERR"
+                        else -> "-"
+                    },
+                    color = when {
+                        syncOk -> AdGodColors.PrimaryGreen
+                        needsPwd -> AdGodColors.TrackersAmber
+                        else -> AdGodColors.AdsRed
+                    }
+                )
+                StatusPill(
+                    text = "#${webdav.lastSyncRevision}",
+                    color = AdGodColors.PrimaryGreen
+                )
+                Text(
+                    text = "${s.webDavSyncLast}: ${webdav.lastSyncAt ?: "-"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            webdav.lastSyncError?.takeIf { it.isNotBlank() }?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (needsPwd) AdGodColors.TrackersAmber else AdGodColors.AdsRed
+                )
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(s.webDavSyncEnable, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            AdGodSwitch(checked = syncEnabled, onCheckedChange = { syncEnabled = it })
+        }
+
+        OutlinedTextField(
+            value = syncIntervalMinutesText,
+            onValueChange = { syncIntervalMinutesText = it },
+            label = { Text(s.webDavSyncIntervalMinutes) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Text(
+            text = s.webDavSyncScopeTitle,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SyncScopeSwitchRow(s.webDavSyncScopeSubs, syncScope.subscriptions) {
+            syncScope = syncScope.copy(subscriptions = it)
+        }
+        SyncScopeSwitchRow(s.webDavSyncScopeUserRules, syncScope.userRules) {
+            syncScope = syncScope.copy(userRules = it)
+        }
+        SyncScopeSwitchRow(s.webDavSyncScopeAllowlist, syncScope.allowlist) {
+            syncScope = syncScope.copy(allowlist = it)
+        }
+        SyncScopeSwitchRow(s.webDavSyncScopeDnsFilters, syncScope.dnsFilters) {
+            syncScope = syncScope.copy(dnsFilters = it)
+        }
+        SyncScopeSwitchRow(s.webDavSyncScopeDnsUserRules, syncScope.dnsUserRules) {
+            syncScope = syncScope.copy(dnsUserRules = it)
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SyncScopeSwitchRow(s.webDavSyncScopeDnsUpstreams, syncScope.dnsUpstreams) {
+                syncScope = syncScope.copy(dnsUpstreams = it)
+            }
+            Text(
+                text = s.webDavSyncScopeDnsUpstreamsHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (syncScope.dnsUpstreams) AdGodColors.TrackersAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 2.dp)
+            )
+        }
+        SyncScopeSwitchRow(s.webDavSyncScopeStealth, syncScope.stealth) {
+            syncScope = syncScope.copy(stealth = it)
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Button(
+                enabled = !isBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = AdGodColors.PrimaryGreen),
+                onClick = { triggerSync(passwordOverride = null) }
+            ) { Text(s.webDavSyncNow) }
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = { showResetBaselineDialog = true }
+            ) { Text(s.webDavSyncResetBaseline) }
+        }
+
+        AdGodHairlineDivider(modifier = Modifier.padding(vertical = 4.dp))
+
         if (remoteBackups.isEmpty()) {
             Text(
                 text = if (hasLoadedList && !s.isZh) "No remote backups found in this folder."
@@ -681,6 +914,72 @@ fun WebDavDeleteConfirmDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = AdGodColors.AdsRed),
                 onClick = onConfirm
             ) { Text(s.webDavDelete) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
+        }
+    )
+}
+
+@Composable
+private fun SyncScopeSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        AdGodSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun WebDavSyncPasswordDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (password: String) -> Unit
+) {
+    val s = appStrings()
+    var pwd by remember { mutableStateOf("") }
+    var showPwd by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Lock, contentDescription = null, tint = AdGodColors.TrackersAmber) },
+        title = { Text(s.webDavSyncPasswordTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    s.webDavSyncPasswordHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = pwd,
+                    onValueChange = { pwd = it },
+                    label = { Text(s.webDavDecryptPasswordLabel) },
+                    singleLine = true,
+                    visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPwd = !showPwd }) {
+                            Icon(
+                                if (showPwd) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = pwd.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = AdGodColors.PrimaryGreen),
+                onClick = { onConfirm(pwd) }
+            ) { Text(s.webDavSyncNow) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(s.cancel) }

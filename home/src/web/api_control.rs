@@ -328,6 +328,7 @@ pub async fn set_dns_config(
         return r;
     }
     let prev = state.config.snapshot();
+    let req_had_upstream = req.upstream_dns.is_some();
     let mut need_restart = false;
     if let Some(p) = req.port {
         if p != prev.dns.port {
@@ -378,6 +379,9 @@ pub async fn set_dns_config(
     };
 
     state.pipeline.reload_from_config();
+    if req_had_upstream && saved.webdav.sync_scope.dns_upstreams {
+        state.mark_sync_dirty();
+    }
     if need_restart {
         if let Err(e) = state.dns_server.restart().await {
             return err_resp(StatusCode::CONFLICT, format!("Saved, but DNS restart failed: {e}"));
@@ -523,6 +527,9 @@ pub async fn add_filter_url(
         .filter_store
         .refresh_all(&state.config, &state.pipeline.filter, req.whitelist)
         .await;
+    if !req.whitelist {
+        state.mark_sync_dirty();
+    }
     Json(serde_json::json!({ "ok": true, "id": id })).into_response()
 }
 
@@ -560,6 +567,9 @@ pub async fn toggle_filter_url(
             let (total, _) = state
                 .filter_store
                 .compile_into(&saved.filtering, &state.pipeline.filter);
+            if !req.whitelist {
+                state.mark_sync_dirty();
+            }
             Json(serde_json::json!({ "ok": true, "totalRules": total })).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -598,6 +608,9 @@ pub async fn remove_filter_url(
             let (total, _) = state
                 .filter_store
                 .compile_into(&saved.filtering, &state.pipeline.filter);
+            if !req.whitelist {
+                state.mark_sync_dirty();
+            }
             Json(serde_json::json!({ "ok": true, "totalRules": total })).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -663,6 +676,7 @@ pub async fn set_rules(
             let (total, _) = state
                 .filter_store
                 .compile_into(&saved.filtering, &state.pipeline.filter);
+            state.mark_sync_dirty();
             Json(serde_json::json!({ "ok": true, "totalRules": total })).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -703,6 +717,7 @@ pub async fn toggle_quick_rule(
             let (total, _) = state
                 .filter_store
                 .compile_into(&saved.filtering, &state.pipeline.filter);
+            state.mark_sync_dirty();
             Json(serde_json::json!({ "ok": true, "totalRules": total })).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -1337,9 +1352,11 @@ pub async fn export_full_backup(
         return r;
     }
     let mut cfg = state.config.get();
-    // Never write WebDAV credentials into any exported backup file (PROTOCOL.md §10.1)
+    // Never write WebDAV credentials or syncDeviceId into any exported backup file (PROTOCOL.md §10.1 / §11.1)
     cfg.webdav.password.clear();
     cfg.webdav.encryption_password.clear();
+    cfg.webdav.sync_device_id.clear();
+    cfg.webdav.last_sync_etag = None;
     let yaml = serde_yaml::to_string(&cfg).unwrap_or_default();
     (
         StatusCode::OK,
@@ -1580,6 +1597,64 @@ pub async fn webdav_delete(
     {
         Ok(()) => Json(serde_json::json!({ "ok": true, "fileName": req.file_name.trim() }))
             .into_response(),
+        Err(e) => err_resp(e.status_code(), e.message()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavSyncReq {
+    #[serde(default)]
+    pub encryption_password: Option<String>,
+}
+
+pub async fn webdav_sync_now(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    if let Err(r) = require_admin(&state, &headers) {
+        return r;
+    }
+    let req: WebDavSyncReq = if body.is_empty() {
+        Default::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(d) => d,
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+        }
+    };
+    match crate::storage::webdav_sync::run_sync_and_persist(
+        &state,
+        req.encryption_password.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => {
+            let res = crate::storage::webdav_sync::WebDavSyncResult::err(
+                e.message(),
+                e.needs_password(),
+                "",
+            );
+            (e.status_code(), Json(res)).into_response()
+        }
+    }
+}
+
+pub async fn webdav_sync_reset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(r) = require_admin(&state, &headers) {
+        return r;
+    }
+    match crate::storage::webdav_sync::reset_sync_baseline(&state).await {
+        Ok(()) => {
+            let cfg = state.config.snapshot();
+            let view = crate::storage::webdav::WebDavConfigView::from(&cfg.webdav);
+            Json(serde_json::json!({ "ok": true, "config": view })).into_response()
+        }
         Err(e) => err_resp(e.status_code(), e.message()),
     }
 }
