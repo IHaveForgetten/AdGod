@@ -86,8 +86,8 @@ class MagiskCaModuleBuilderTest {
             val prop = String(entries["module.prop"]!!, Charsets.UTF_8)
             assertTrue(prop.contains("id=adgod_cert\n"))
             assertTrue(prop.contains("name=AdGod System Root CA\n"))
-            assertTrue(prop.contains("version=v1.0.1\n"))
-            assertTrue(prop.contains("versionCode=10001\n"))
+            assertTrue(prop.contains("version=v1.0.2\n"))
+            assertTrue(prop.contains("versionCode=10002\n"))
             assertTrue(prop.contains("author=AdGod\n"))
 
             val postFs = String(entries["post-fs-data.sh"]!!, Charsets.UTF_8)

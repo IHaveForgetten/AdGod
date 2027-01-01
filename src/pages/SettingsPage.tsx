@@ -109,6 +109,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
   const { settings, certStatus, chainedUpstream, windivertStatus } = snapshot;
+  const isMac = snapshot.platform === "macos";
   const ob = settings.outboundProxy;
   const [portInput, setPortInput] = useState(String(settings.network.proxyPort));
   const [manualProxyInput, setManualProxyInput] = useState(ob.manualProxy ?? "");
@@ -126,7 +127,7 @@ export function SettingsPage({
   };
 
   const handleAutostart = async (next: boolean) => {
-    await onConfigureAutostart(next, settings.network.captureMode === "winDivert");
+    await onConfigureAutostart(next, !isMac && settings.network.captureMode === "winDivert");
   };
 
   const handleExportCa = async () => {
@@ -258,23 +259,30 @@ export function SettingsPage({
           <div className="card-row">
             <div>
               <div className="inline-row" style={{ gap: 8 }}>
-                <span className="row-title">{dict.settings.autostart}</span>
+                <span className="row-title">
+                  {isMac ? dict.settings.autostartMac : dict.settings.autostart}
+                </span>
                 {settings.general.autostart && (
                   <span
-                    className={`badge ${snapshot.autostartElevated ? "badge-allowed" : "badge-bypassed"}`}
+                    className={`badge ${
+                      isMac || snapshot.autostartElevated ? "badge-allowed" : "badge-bypassed"
+                    }`}
                   >
-                    {snapshot.autostartElevated
-                      ? dict.settings.autostartElevatedBadge
-                      : dict.settings.autostartStandardBadge}
+                    {isMac
+                      ? dict.settings.autostartMacBadge
+                      : snapshot.autostartElevated
+                        ? dict.settings.autostartElevatedBadge
+                        : dict.settings.autostartStandardBadge}
                   </span>
                 )}
               </div>
-              {settings.network.captureMode === "winDivert" && (
+              {!isMac && settings.network.captureMode === "winDivert" && (
                 <div className="row-desc">{dict.settings.autostartWinDivertHint}</div>
               )}
             </div>
             <div className="inline-row" style={{ gap: 8 }}>
-              {settings.general.autostart &&
+              {!isMac &&
+                settings.general.autostart &&
                 settings.network.captureMode === "winDivert" &&
                 !snapshot.autostartElevated && (
                   <button
@@ -289,7 +297,7 @@ export function SettingsPage({
               <FluentToggle
                 checked={settings.general.autostart}
                 onChange={handleAutostart}
-                ariaLabel={dict.settings.autostart}
+                ariaLabel={isMac ? dict.settings.autostartMac : dict.settings.autostart}
               />
             </div>
           </div>
@@ -410,7 +418,11 @@ export function SettingsPage({
               <div>
                 <div className="row-title">{dict.settings.caTitle}</div>
                 <div className="row-desc">
-                  {certStatus.installed ? dict.settings.caInstalled : dict.settings.caNotInstalled}
+                  {certStatus.installed
+                    ? isMac
+                      ? dict.settings.caInstalledMac
+                      : dict.settings.caInstalled
+                    : dict.settings.caNotInstalled}
                 </div>
               </div>
               <div className="spacer" />
@@ -441,26 +453,28 @@ export function SettingsPage({
                 {dict.settings.caRegen}
               </button>
             </div>
-            <div
-              className="inline-row"
-              style={{
-                paddingTop: 10,
-                borderTop: "1px solid var(--border)",
-                gap: 12,
-              }}
-            >
-              <div style={{ flex: 1 }}>
-                <div className="row-title" style={{ fontSize: 13 }}>
-                  {dict.settings.firefoxTrust}
+            {!isMac && (
+              <div
+                className="inline-row"
+                style={{
+                  paddingTop: 10,
+                  borderTop: "1px solid var(--border)",
+                  gap: 12,
+                }}
+              >
+                <div style={{ flex: 1 }}>
+                  <div className="row-title" style={{ fontSize: 13 }}>
+                    {dict.settings.firefoxTrust}
+                  </div>
+                  <div className="row-desc">{dict.settings.firefoxTrustDesc}</div>
                 </div>
-                <div className="row-desc">{dict.settings.firefoxTrustDesc}</div>
+                <FluentToggle
+                  checked={certStatus.firefoxRootsEnabled}
+                  onChange={onSetFirefoxRoots}
+                  ariaLabel={dict.settings.firefoxTrust}
+                />
               </div>
-              <FluentToggle
-                checked={certStatus.firefoxRootsEnabled}
-                onChange={onSetFirefoxRoots}
-                ariaLabel={dict.settings.firefoxTrust}
-              />
-            </div>
+            )}
           </div>
 
           <div className="card-row">
@@ -639,7 +653,8 @@ export function SettingsPage({
             </div>
           </div>
 
-          {/* Traffic Capture Mode: System Proxy vs Optional WinDivert Kernel Capture */}
+          {/* Traffic Capture Mode: System Proxy vs Optional WinDivert Kernel Capture (Windows only) */}
+          {!isMac && (
           <div className="card">
             <div className="inline-row" style={{ marginBottom: 10 }}>
               <span
@@ -762,16 +777,19 @@ export function SettingsPage({
               </div>
             )}
           </div>
+          )}
 
           <div className="card-row">
             <div>
-              <div className="row-title">{dict.settings.manageProxy}</div>
+              <div className="row-title">
+                {isMac ? dict.settings.manageProxyMac : dict.settings.manageProxy}
+              </div>
               <div className="row-desc">{dict.settings.manageProxyDesc}</div>
             </div>
             <FluentToggle
               checked={settings.network.manageSystemProxy}
               onChange={(v) => onUpdateNetwork({ ...settings.network, manageSystemProxy: v })}
-              ariaLabel={dict.settings.manageProxy}
+              ariaLabel={isMac ? dict.settings.manageProxyMac : dict.settings.manageProxy}
             />
           </div>
 

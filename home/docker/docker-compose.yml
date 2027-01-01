@@ -1,6 +1,6 @@
 services:
   adgod-home:
-    image: adgod/adgod-home:1.0.1
+    image: adgod/adgod-home:1.0.2
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -26,7 +26,7 @@ services:
   # Bridge / Port-mapping example (Synology / QNAP / fnOS if port 53/80 in use)
   # ---------------------------------------------------------------------------
   # adgod-home:
-  #   image: adgod/adgod-home:1.0.1
+  #   image: adgod/adgod-home:1.0.2
   #   container_name: adgod-home
   #   restart: unless-stopped
   #   ports:

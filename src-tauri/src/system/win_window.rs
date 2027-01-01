@@ -46,7 +46,17 @@ pub fn apply_window_effects(window: &WebviewWindow, dark_mode: Option<bool>) {
         }
         apply_dwm_attributes(window, dark_mode);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = dark_mode;
+        let _ = window_vibrancy::apply_vibrancy(
+            window,
+            window_vibrancy::NSVisualEffectMaterial::HudWindow,
+            None,
+            Some(12.0),
+        );
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (window, dark_mode);
     }
@@ -98,7 +108,12 @@ pub fn update_window_theme(window: &WebviewWindow, theme: &str) {
         let _ = window_vibrancy::clear_acrylic(window);
         apply_window_effects(window, dark_opt);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window_vibrancy::clear_vibrancy(window);
+        apply_window_effects(window, dark_opt);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (window, dark_opt);
     }

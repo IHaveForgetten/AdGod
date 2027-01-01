@@ -9,7 +9,7 @@
 
 ## 本端红线与构建提醒
 1. **品牌与视觉**：严格使用 `AdGod` / `AdGod for Android`（`A`、`G` 大写），主色 `#67B279`。
-2. **版本号冻结**：当前为 `1.0.1`（`versionCode = 10001`）；未经用户明确要求，严禁修改版本号。
+2. **版本号**：本次已获用户明确指令升级至 `1.0.2`（`versionCode = 10002`，含 `MagiskCaModuleBuilder` 模块版本 `v1.0.2` / `10002`）。
 3. **环境红线**：宿主机为 Windows PowerShell 5.1（严禁 `&&` / `||`）；严禁修改系统代理（`127.0.0.1:7890` / FlClash）；严禁触碰 `e:\WorkSpace\RustGuard`；严禁执行 `git checkout` / `git reset` / `git clean`。
 4. **构建与测试提示**：保留 `android/gradle.properties` 中 `-XX:TieredStopAtLevel=1` 与 `org.gradle.parallel=false` 配置，以规避当前 ZHAOXIN CPU 上 JDK 17 C2 JIT 崩溃。
 
@@ -25,6 +25,23 @@
 ## 任务队列
 
 <!-- 主对话在此行下方顶部追加新任务卡 -->
+
+## [T-20270101-04] Android 端升级至 `1.0.2`（`versionCode = 10002`）并扩展 WebDAV 五端 `sourceApp` 兼容
+- **状态**：VERIFIED（2027-01-01 总控验收通过：76/76 JVM 单测、APK `23,304,963 B`、`aapt2` `versionCode='10002' versionName='1.0.2'`、`HS_ERR_COUNT=0`）
+- **优先级**：P1
+- **前置依赖**：无（契约已更新至 `PROTOCOL.md` v1.0.2，与 Desktop / iOS / Home 并行）
+- **目标与背景**：用户明确要求全端升级版本号为 **`1.0.2`** 并新增 macOS 与 iOS 端。需将 Android 端版本号升级为 `1.0.2`（`versionCode = 10002`），并同步扩展 WebDAV 备份/列表/UI 以识别 `macos` 与 `ios` 来源备份，确保五端同目录零冲突互通。
+- **明确改动范围**（仅限 `android/` 与 `docs/sync/reports/android.md`；零新增外部依赖，保留 `android/gradle.properties`）：
+  1. **版本号升级**：
+     - `android/app/build.gradle.kts`：`versionCode = 10002`、`versionName = "1.0.2"`；
+     - `android/core-net/src/main/kotlin/com/adgod/core/net/cert/MagiskCaModuleBuilder.kt`：`module.prop` 默认 `version=v1.0.2`、`versionCode=10002`（同步更新 `MagiskCaModuleBuilderTest.kt` 断言与 UI 中硬编码的 `1.0.1` 如关于页等，检索全 `android/` 确认无遗漏旧版本号）。
+  2. **五端 WebDAV `sourceApp` 兼容（对齐 `PROTOCOL.md` §10.2）**：
+     - `android/core-model/src/main/kotlin/com/adgod/core/model/WebDavModels.kt`：`ALLOWED_SOURCE_APPS` 扩展为 `setOf("desktop", "macos", "android", "ios", "home")`；`BACKUP_FILE_REGEX` 扩展为 `^adgod-backup-(desktop|macos|android|ios|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$`；保留清理仍严格仅清理 `"android"` 旧备份，绝不误删 `desktop`/`macos`/`ios`/`home`。
+     - `android/app/src/main/java/com/adgod/android/ui/settings/WebDavBackupSection.kt`：补充 `macos` / `ios` 来源端展示徽章；`AdGodHomeImport.kt` 若校验 `target` 也兼容 `macos`/`ios`。
+  3. **单测与构建**：补充单测验证 `macos`/`ios` 备份文件解析与保留清理隔离；全量运行 `.\gradlew.bat :core-model:test :core-engine:test :core-data:test :core-net:test :app:testDebugUnitTest :app:assembleDebug :app:compileReleaseKotlin --max-workers=2`（不主动 `adb install`），确认 `aapt2 dump badging` 显示 `versionCode='10002' versionName='1.0.2'`。
+- **跨端契约对齐**：严格遵循 [PROTOCOL.md](../PROTOCOL.md) §1、§4、§10.2、§11。
+- **验收标准**：全部 JVM 单测通过、`HS_ERR_COUNT=0`、Debug APK `aapt2` 版本核验为 `1.0.2` / `10002`，在 `docs/sync/reports/android.md` 顶部写入 `[T-20270101-04]` 回执并回报总控。
+- **构建与版本要求**：升级至 **`1.0.2`**（`versionCode = 10002`），产出最新 `app-debug.apk`。
 
 ## [T-20261231-08] Android 端新增 WebDAV 双向智能同步（含墓碑合并、可选同步范围与自动防抖）
 - **状态**：VERIFIED（2027-01-01 总控复核与返修终验通过：76/76 JVM 单测全绿、内置墓碑防复活与未勾选基线隔离补全、APK `23,965,170 B`，版本冻结 `1.0.1` / `10001`）

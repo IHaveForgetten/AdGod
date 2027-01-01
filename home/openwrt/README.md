@@ -10,12 +10,12 @@
 make package/adgod-home/compile V=s
 ```
 
-产物位于 `bin/packages/<arch>/base/adgod-home_1.0.1-1_<arch>.ipk`。
+产物位于 `bin/packages/<arch>/base/adgod-home_1.0.2-1_<arch>.ipk`。
 
 ## 2. 安装与启动
 
 ```sh
-opkg install adgod-home_1.0.1-1_*.ipk
+opkg install adgod-home_1.0.2-1_*.ipk
 /etc/init.d/adgod-home enable
 /etc/init.d/adgod-home start
 ```

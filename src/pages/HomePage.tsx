@@ -66,13 +66,15 @@ export function HomePage({
 
   const totalBlocked = ov.adsBlocked + ov.trackersBlocked + ov.threatsBlocked + ov.dnsBlocked;
   const expectedSystemProxy = `${settings.network.proxyHost}:${settings.network.proxyPort}`;
+  const isMac = snapshot.platform === "macos";
   const windivertMissingRuntime =
+    !isMac &&
     protectedOn &&
     settings.network.captureMode === "winDivert" &&
     !snapshot.windivertStatus?.running;
   const systemProxyHijacked =
     protectedOn &&
-    settings.network.captureMode === "systemProxy" &&
+    (isMac || settings.network.captureMode === "systemProxy") &&
     settings.network.manageSystemProxy &&
     (snapshot.activeSystemProxy ?? "").trim().toLowerCase() !==
       expectedSystemProxy.toLowerCase();
@@ -147,7 +149,7 @@ export function HomePage({
             <span>{dict.home.engineLoading}</span>
           </span>
         )}
-        {snapshot.windivertStatus?.running && (
+        {!isMac && snapshot.windivertStatus?.running && (
           <button
             type="button"
             className="dock-pill ok"

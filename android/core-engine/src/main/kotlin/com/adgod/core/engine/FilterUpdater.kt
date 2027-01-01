@@ -61,7 +61,7 @@ class FilterUpdater(
     private fun downloadAndSave(id: String, url: String, target: File): FilterUpdateResult = runCatching {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "AdGod-Android/1.0.1")
+            .header("User-Agent", "AdGod-Android/1.0.2")
             .build()
         clientProvider().newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code}")

@@ -301,7 +301,7 @@ fun SettingsScreen(
         item {
             AdGodListRow(
                 title = "AdGod for Android",
-                subtitle = "Version 1.0.1",
+                subtitle = "Version 1.0.2",
                 leadingContent = { AdGodBrandLogo(size = 26.dp, enabled = true) },
                 showDivider = false
             )

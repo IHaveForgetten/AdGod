@@ -137,6 +137,7 @@ export function OnboardingWizard({
 
   const dict = getDict(draft.general.language);
   const ob = dict.onboarding;
+  const isMac = snapshot.platform === "macos";
   const { certStatus, windivertStatus, extensionIntegration, chainedUpstream } = snapshot;
 
   // Auto-detect local upstream proxy once when entering Step 4 (index 3)
@@ -260,7 +261,7 @@ export function OnboardingWizard({
           if (onConfigureAutostart) {
             await onConfigureAutostart(
               draft.general.autostart,
-              draft.network.captureMode === "winDivert"
+              !isMac && draft.network.captureMode === "winDivert"
             );
           } else if (draft.general.autostart) {
             await enableAutostart();
@@ -534,19 +535,21 @@ export function OnboardingWizard({
               </div>
             </div>
 
-            <div className="card-row">
-              <div>
-                <div className="row-title">{ob.httpsFirefoxTitle}</div>
-                <div className="row-desc">{ob.httpsFirefoxDesc}</div>
+            {!isMac && (
+              <div className="card-row">
+                <div>
+                  <div className="row-title">{ob.httpsFirefoxTitle}</div>
+                  <div className="row-desc">{ob.httpsFirefoxDesc}</div>
+                </div>
+                <FluentToggle
+                  checked={certStatus.firefoxRootsEnabled}
+                  onChange={(v) => {
+                    void onSetFirefoxRoots(v);
+                  }}
+                  ariaLabel={ob.httpsFirefoxTitle}
+                />
               </div>
-              <FluentToggle
-                checked={certStatus.firefoxRootsEnabled}
-                onChange={(v) => {
-                  void onSetFirefoxRoots(v);
-                }}
-                ariaLabel={ob.httpsFirefoxTitle}
-              />
-            </div>
+            )}
 
             <div style={{ textAlign: "center", fontSize: 12, color: "var(--text-muted)" }}>
               {ob.httpsSkipHint}
@@ -768,7 +771,7 @@ export function OnboardingWizard({
             <div className="ob-mode-grid">
               <button
                 type="button"
-                className={`ob-mode-card${draft.network.captureMode !== "winDivert" ? " selected" : ""}`}
+                className={`ob-mode-card${isMac || draft.network.captureMode !== "winDivert" ? " selected" : ""}`}
                 onClick={() =>
                   setDraft((prev) => ({
                     ...prev,
@@ -778,7 +781,7 @@ export function OnboardingWizard({
               >
                 <div className="inline-row" style={{ width: "100%", justifyContent: "space-between" }}>
                   <Waypoints size={20} style={{ color: "var(--accent)" }} />
-                  {draft.network.captureMode !== "winDivert" && (
+                  {(isMac || draft.network.captureMode !== "winDivert") && (
                     <CheckCircle2 size={16} style={{ color: "var(--accent)" }} />
                   )}
                 </div>
@@ -786,28 +789,30 @@ export function OnboardingWizard({
                 <div className="row-desc" style={{ lineHeight: 1.45 }}>{ob.captureSystemDesc}</div>
               </button>
 
-              <button
-                type="button"
-                className={`ob-mode-card${draft.network.captureMode === "winDivert" ? " selected" : ""}`}
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    network: { ...prev.network, captureMode: "winDivert" },
-                  }))
-                }
-              >
-                <div className="inline-row" style={{ width: "100%", justifyContent: "space-between" }}>
-                  <Cpu size={20} style={{ color: "var(--accent)" }} />
-                  {draft.network.captureMode === "winDivert" && (
-                    <CheckCircle2 size={16} style={{ color: "var(--accent)" }} />
-                  )}
-                </div>
-                <div className="row-title">{ob.captureWinDivertTitle}</div>
-                <div className="row-desc" style={{ lineHeight: 1.45 }}>{ob.captureWinDivertDesc}</div>
-              </button>
+              {!isMac && (
+                <button
+                  type="button"
+                  className={`ob-mode-card${draft.network.captureMode === "winDivert" ? " selected" : ""}`}
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      network: { ...prev.network, captureMode: "winDivert" },
+                    }))
+                  }
+                >
+                  <div className="inline-row" style={{ width: "100%", justifyContent: "space-between" }}>
+                    <Cpu size={20} style={{ color: "var(--accent)" }} />
+                    {draft.network.captureMode === "winDivert" && (
+                      <CheckCircle2 size={16} style={{ color: "var(--accent)" }} />
+                    )}
+                  </div>
+                  <div className="row-title">{ob.captureWinDivertTitle}</div>
+                  <div className="row-desc" style={{ lineHeight: 1.45 }}>{ob.captureWinDivertDesc}</div>
+                </button>
+              )}
             </div>
 
-            {draft.network.captureMode === "winDivert" && (
+            {!isMac && draft.network.captureMode === "winDivert" && (
               <div className="card">
                 <div className="inline-row" style={{ gap: 8, flexWrap: "wrap" }}>
                   <span className={`badge ${windivertStatus.isElevated ? "badge-allowed" : "badge-threat"}`}>
@@ -919,7 +924,9 @@ export function OnboardingWizard({
               <div className="ob-summary-item">
                 <span className="ob-summary-label">{ob.summaryMode}</span>
                 <span className="ob-summary-value">
-                  {draft.network.captureMode === "winDivert" ? "WinDivert" : dict.settings.captureSystemProxy}
+                  {!isMac && draft.network.captureMode === "winDivert"
+                    ? "WinDivert"
+                    : dict.settings.captureSystemProxy}
                 </span>
               </div>
               <div className="ob-summary-item">
@@ -934,7 +941,7 @@ export function OnboardingWizard({
               </div>
             </div>
 
-            {winDivertNeedsAdmin && (
+            {!isMac && winDivertNeedsAdmin && (
               <div
                 style={{
                   padding: "10px 12px",

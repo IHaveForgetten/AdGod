@@ -657,13 +657,52 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building AdGod application");
 
-    app.run(move |_handle, event| {
-        if let RunEvent::Exit = event {
-            state_for_exit.windivert.stop();
-            state_for_exit.bridge.stop();
-            state_for_exit.proxy.stop();
-            state_for_exit.dns.stop_listener();
-            let _ = win_proxy::restore_system_proxy(&state_for_exit.data_dir);
+    app.run(move |handle, event| {
+        match event {
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => {
+                for url in urls {
+                    let payload = if url.scheme().eq_ignore_ascii_case("adgod") {
+                        Some(url.to_string())
+                    } else if url.scheme() == "file" {
+                        url.to_file_path().ok().and_then(|path| {
+                            let is_home_file = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.to_ascii_lowercase().ends_with(".adgod-home.json"))
+                                .unwrap_or(false);
+                            if is_home_file && path.is_file() {
+                                std::fs::read_to_string(&path)
+                                    .ok()
+                                    .filter(|c| !c.trim().is_empty())
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(raw) = payload {
+                        let st = handle.state::<AppState>();
+                        st.set_pending_home_import(raw.clone());
+                        show_main_window(handle);
+                        let _ = handle.emit("adgod-home-import", &raw);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => {
+                show_main_window(handle);
+            }
+            RunEvent::Exit => {
+                let _ = handle;
+                state_for_exit.windivert.stop();
+                state_for_exit.bridge.stop();
+                state_for_exit.proxy.stop();
+                state_for_exit.dns.stop_listener();
+                let _ = win_proxy::restore_system_proxy(&state_for_exit.data_dir);
+            }
+            _ => {}
         }
     });
 }

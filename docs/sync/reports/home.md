@@ -6,6 +6,43 @@
 
 ---
 
+## [2027-01-01 15:01] Task ID: T-20270101-05 | 状态: DONE
+
+- **版本**：已按用户明确指令升级至 **`1.0.2`**（全量对齐 `PROTOCOL.md` v1.0.2 与五端规范；零新增外部 crate，`--offline --locked` 全绿）
+- **任务目标**：将 `AdGod Home` 升级至 `1.0.2`，扩展 WebDAV 备份校验正则与来源徽章兼容 `desktop|macos|android|ios|home` 五端，并扩展一键导入支持 `macos`/`ios` 目标与移动端非回环校验提示。
+
+### 改动文件清单（仅限 `home/` 与本回执）
+- **版本号升级至 `1.0.2`**：
+  - `home/Cargo.toml`：`version = "1.0.2"`。
+  - `home/Cargo.lock`：`adgod-home` 包版本同步为 `1.0.2`（`--offline --locked` 严格校验通过）。
+  - `home/openwrt/Makefile`：`PKG_VERSION:=1.0.2`（`CR=0`）。
+  - `home/docker/docker-compose.yml`：镜像标签更新为 `adgod/adgod-home:1.0.2`（含 Bridge 注释示例，`CR=0`）。
+  - `home/docker/README.md`、`home/openwrt/README.md`、`home/README.md`：镜像与 `.ipk` 示例同步更新为 `1.0.2`（全部 `CR=0`）。
+- **五端 WebDAV `sourceApp` 兼容（`PROTOCOL.md` §10.2）**：
+  - `home/src/storage/webdav.rs`：扩展 `backup_filename_regex()` 为 `^adgod-backup-(desktop|macos|android|ios|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$`（保留清理仍严格仅筛选 `source_app == "home"`）；补充 `macos` / `ios` 校验与保留清理单测断言（拒绝 `linux` 等未知端）。
+- **一键导入 `macos` / `ios` 适配（`PROTOCOL.md` §6.3）**：
+  - `home/src/web/client_import.rs`：`validate_target()` 扩展支持 `"desktop" | "macos" | "android" | "ios"`；新增 `default_client_id_for_target()`（`macos` → `macos-mac`、`ios` → `ios-iphone`、`desktop` → `desktop-win`、`android` → `android-phone`）与 `is_mobile_loopback_warning()`（对 `android` / `ios` 检测回环地址）；`registerClient` 支持 `AdGod for macOS` / `AdGod for iOS` 展示名与设备标签；新增单测 `supports_macos_and_ios_targets_defaults_and_mobile_loopback_check` 并更新非法 target 负向断言为 `"linux"`。
+- **内嵌 Web 控制台 UI**：
+  - `home/web/src/pages/settings.ts`：新增五端来源徽章格式化 `formatSourceAppLabel()` / `formatSourceAppBadgeClass()`（`Windows`/`macOS`/`Android`/`iOS`/`Home`）；一键导入卡片升级为 `Desktop (Windows / macOS)` 与 `Mobile (Android / iOS)` 平台下拉选择器（自动切换默认 `ClientID` 与协议降级提示，回环警告覆盖 `Android` 与 `iOS`，二维码与 `.adgod-home.json` 下载文件名随所选平台联动）。
+  - `home/web/src/i18n.ts`、`home/web/src/styles/main.css`：同步中英双语文案（五端 WebDAV 说明、`Windows / macOS`、`Android / iOS` 扫码与回环提醒）及 `.badge-src-macos` / `.badge-src-ios` 徽章配色（严格品牌名 `AdGod Home`、主色 `#67B279`、深浅色、零外部 CDN）。
+
+### 测试与构建输出摘要
+- **Web 前端打包**：`python e:\WorkSpace\AdGod\home\web\build.py` → 退出码 **`0`**，总计 **`160,389 B`**（`app.js` `144,311 B`、`app.css` `15,230 B`、`favicon.svg` `406 B`、`index.html` `442 B`）；静态扫描确认**零外部 CDN 引用**。
+- **Unix LF 行尾校验**：`.dockerignore`、`README.md`、`web/build.py`、`docker/*`、`openwrt/{Makefile,README.md}` 全部 **`CR=0`（`LF_OK`）**。
+- **Rust 单元测试（离线 `--release -j 1`）**：`cargo test --offline --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --lib --release -j 1` → **`27 passed; 0 failed`**（`0.90s`，含新增 `supports_macos_and_ios_targets_defaults_and_mobile_loopback_check` 及五端 WebDAV 正则/保留策略用例）。
+- **Rust 端到端集成测试（离线 `--locked --release -j 1`）**：`cargo test --offline --locked --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --test integration_e2e --release -j 1` → **`3 passed; 0 failed`**（`1.29s`）。
+- **OpenWrt 低闪存裁剪检查（离线 `--locked`）**：`cargo check --offline --locked --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --no-default-features --release -j 1` → 退出码 **`0`**（0 错误，仅既有 `rustls` 弃用提示）。
+- **Release 单二进制（离线 `--locked`）**：
+  - 路径：`home/target/release/adgod-home.exe`
+  - 字节大小：**`19,513,856` bytes**
+  - SHA-256：**`866D2C6D8674527A1D96B012918E47EF78161BBCF02C5F016C80AD070EFADE58`**
+- **实机单二进制冒烟测试**（临时目录 + 高端口，`ProxyHandler({})` 绕过系统代理 `127.0.0.1:7890`）：**`SMOKE_102_OK 6/6`**（`/api/v1/info` 返回 `version == "1.0.2"`、`/app.js` 含 macOS/iOS UI 且零 CDN、`/app.css` 含 `.badge-src-macos`/`.badge-src-ios` 与 `#67B279`、安装向导初始化、`POST /control/client-import-profile` 支持 `target=macos` 与 `target=ios` 并返回 `version == "1.0.2"`、默认 `macos-mac`/`ios-iphone` 及只读 Token）；测试后临时目录已清理，确认无残留 `adgod-home` 进程。
+
+### 需要主对话裁决或转发给其他端的跨端问题
+- **无阻塞与契约冲突**：`AdGod Home` 已全量升级至 `1.0.2` 并完整兼容五端 WebDAV `sourceApp` 及 `desktop`/`macos`/`android`/`ios` 一键导入契约；可供 CI 构建 `linux/amd64` + `linux/arm64` 镜像、OpenWrt `.ipk` 及发布 `1.0.2`。
+
+---
+
 ## [2027-01-01 10:33] Task ID: T-20270101-02 | 状态: DONE
 
 - **版本**：`1.0.1`（严格冻结，未修改 `home/Cargo.toml` 版本号；未改动任何 Rust/TS 业务源码，未重编二进制）

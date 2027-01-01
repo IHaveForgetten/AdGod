@@ -460,8 +460,14 @@ export function WebDavBackupCard({
     if (sourceApp === "desktop") {
       return <span className="badge badge-allowed">{dict.webdav.sourceDesktop}</span>;
     }
+    if (sourceApp === "macos") {
+      return <span className="badge badge-allowed">{dict.webdav.sourceMacos}</span>;
+    }
     if (sourceApp === "android") {
       return <span className="badge badge-modified">{dict.webdav.sourceAndroid}</span>;
+    }
+    if (sourceApp === "ios") {
+      return <span className="badge badge-modified">{dict.webdav.sourceIos}</span>;
     }
     if (sourceApp === "home") {
       return <span className="badge badge-dns">{dict.webdav.sourceHome}</span>;
@@ -1100,7 +1106,7 @@ export function WebDavBackupCard({
               {dict.webdav.restoreIsolationNote}
             </div>
 
-            {restoreTarget.sourceApp !== "desktop" && (
+            {restoreTarget.sourceApp !== "desktop" && restoreTarget.sourceApp !== "macos" && (
               <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 12 }}>
                 {dict.webdav.restoreCrossEndNote}
               </div>

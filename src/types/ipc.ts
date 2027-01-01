@@ -319,7 +319,7 @@ export interface WebDavTestResult {
 
 export interface WebDavBackupEntry {
   fileName: string;
-  sourceApp: "desktop" | "android" | "home" | string;
+  sourceApp: "desktop" | "macos" | "android" | "ios" | "home" | string;
   encrypted: boolean;
   sizeBytes: number;
   lastModified: string | null;
@@ -449,6 +449,7 @@ export interface ExtensionIntegrationInfo {
 }
 
 export interface DashboardSnapshot {
+  platform: string;
   settings: AppSettings;
   certStatus: CertStatus;
   activeSystemProxy: string | null;

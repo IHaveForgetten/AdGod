@@ -20,7 +20,7 @@ cd home
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -f docker/Dockerfile \
-  -t adgod/adgod-home:1.0.1 \
+  -t adgod/adgod-home:1.0.2 \
   -t adgod/adgod-home:latest \
   .
 ```

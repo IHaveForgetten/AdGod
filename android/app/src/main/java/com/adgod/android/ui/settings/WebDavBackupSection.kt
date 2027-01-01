@@ -774,6 +774,8 @@ fun WebDavBackupSection(
                             StatusPill(
                                 text = when (backup.sourceApp) {
                                     "desktop" -> "Desktop"
+                                    "macos" -> "macOS"
+                                    "ios" -> "iOS"
                                     "home" -> "Home"
                                     else -> "Android"
                                 },

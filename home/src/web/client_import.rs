@@ -128,9 +128,25 @@ fn validate_target(raw: Option<&str>) -> Result<Option<String>, String> {
     };
     let lower = t.to_ascii_lowercase();
     match lower.as_str() {
-        "desktop" | "android" => Ok(Some(lower)),
-        _ => Err(format!("Invalid target '{t}' (expected 'desktop' or 'android')")),
+        "desktop" | "macos" | "android" | "ios" => Ok(Some(lower)),
+        _ => Err(format!(
+            "Invalid target '{t}' (expected 'desktop', 'macos', 'android', or 'ios')"
+        )),
     }
+}
+
+pub fn default_client_id_for_target(target: Option<&str>) -> Option<&'static str> {
+    match target {
+        Some("desktop") => Some("desktop-win"),
+        Some("macos") => Some("macos-mac"),
+        Some("android") => Some("android-phone"),
+        Some("ios") => Some("ios-iphone"),
+        _ => None,
+    }
+}
+
+pub fn is_mobile_loopback_warning(target: Option<&str>, host: &str) -> bool {
+    matches!(target, Some("android" | "ios")) && is_loopback_host(host)
 }
 
 pub fn format_url_host(host: &str) -> String {
@@ -364,7 +380,7 @@ pub async fn handle_client_import_profile(
             Ok(cid) => Some(cid),
             Err(e) => return bad_req(e),
         },
-        None => None,
+        None => default_client_id_for_target(target.as_deref()).map(String::from),
     };
 
     if req.register_client && client_id.is_none() {
@@ -447,12 +463,14 @@ pub async fn handle_client_import_profile(
                         });
                         if !exists {
                             let tag = match target_for_reg.as_deref() {
-                                Some("android") => "device_phone",
-                                Some("desktop") => "device_pc",
+                                Some("android" | "ios") => "device_phone",
+                                Some("desktop" | "macos") => "device_pc",
                                 _ => "device_other",
                             };
                             let display = match target_for_reg.as_deref() {
                                 Some("android") => format!("AdGod for Android ({cid})"),
+                                Some("ios") => format!("AdGod for iOS ({cid})"),
+                                Some("macos") => format!("AdGod for macOS ({cid})"),
                                 Some("desktop") => format!("AdGod Desktop ({cid})"),
                                 _ => cid.clone(),
                             };
@@ -718,7 +736,7 @@ mod tests {
                 ..Default::default()
             },
             ClientImportProfileReq {
-                target: Some("ios".into()),
+                target: Some("linux".into()),
                 ..Default::default()
             },
             ClientImportProfileReq {
@@ -732,6 +750,79 @@ mod tests {
             let resp = handle_client_import_profile(state.clone(), HeaderMap::new(), case).await;
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn supports_macos_and_ios_targets_defaults_and_mobile_loopback_check() {
+        let (state, tmp) = test_state();
+        state
+            .config
+            .update(|c| {
+                c.http.address = "0.0.0.0:3000".into();
+                c.dns.port = 53;
+                c.tls.allow_unencrypted_doh = true;
+            })
+            .await
+            .unwrap();
+
+        let mac_resp = handle_client_import_profile(
+            state.clone(),
+            HeaderMap::new(),
+            ClientImportProfileReq {
+                target: Some("macos".into()),
+                host: Some("192.168.1.9".into()),
+                register_client: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(mac_resp.status(), StatusCode::OK);
+        let mac_json: serde_json::Value =
+            serde_json::from_slice(&mac_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(mac_json["profile"]["clientId"], "macos-mac");
+        assert!(mac_json["deepLink"].as_str().unwrap().contains("target=macos"));
+        assert!(mac_json["deepLink"].as_str().unwrap().contains("cid=macos-mac"));
+
+        let ios_resp = handle_client_import_profile(
+            state.clone(),
+            HeaderMap::new(),
+            ClientImportProfileReq {
+                target: Some("ios".into()),
+                host: Some("192.168.1.9".into()),
+                register_client: true,
+                include_read_only_token: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(ios_resp.status(), StatusCode::OK);
+        let ios_json: serde_json::Value =
+            serde_json::from_slice(&ios_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(ios_json["profile"]["clientId"], "ios-iphone");
+        assert_eq!(ios_json["tokenCreated"]["readOnly"], true);
+        assert!(ios_json["deepLink"].as_str().unwrap().contains("target=ios"));
+        assert!(ios_json["deepLink"].as_str().unwrap().contains("cid=ios-iphone"));
+
+        let cfg = state.config.snapshot();
+        assert!(cfg
+            .clients
+            .persistent
+            .iter()
+            .any(|c| c.name == "AdGod for macOS (macos-mac)"));
+        assert!(cfg
+            .clients
+            .persistent
+            .iter()
+            .any(|c| c.name == "AdGod for iOS (ios-iphone)"));
+
+        assert!(is_mobile_loopback_warning(Some("ios"), "127.0.0.1"));
+        assert!(is_mobile_loopback_warning(Some("android"), "localhost"));
+        assert!(!is_mobile_loopback_warning(Some("ios"), "192.168.1.9"));
+        assert!(!is_mobile_loopback_warning(Some("macos"), "127.0.0.1"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

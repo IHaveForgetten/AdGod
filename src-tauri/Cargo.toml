@@ -1,6 +1,6 @@
 [package]
 name = "adgod"
-version = "1.0.1"
+version = "1.0.2"
 description = "AdGod — AdGuard for Windows style system ad blocker powered by Rust & Tauri v2"
 authors = ["AdGod"]
 edition = "2021"
@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

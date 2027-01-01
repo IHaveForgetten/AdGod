@@ -1,6 +1,6 @@
 [package]
 name = "adgod-home"
-version = "1.0.1"
+version = "1.0.2"
 description = "AdGod Home — High-performance DNS ad blocker & privacy server for NAS, Docker, and OpenWrt"
 authors = ["AdGod"]
 edition = "2021"

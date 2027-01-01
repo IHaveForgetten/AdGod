@@ -25,8 +25,8 @@ data class MagiskModuleArtifact(
 object MagiskCaModuleBuilder {
     const val MODULE_ID = "adgod_cert"
     const val MODULE_NAME = "AdGod System Root CA"
-    const val MODULE_VERSION = "v1.0.1"
-    const val MODULE_VERSION_CODE = 10001
+    const val MODULE_VERSION = "v1.0.2"
+    const val MODULE_VERSION_CODE = 10002
     const val MODULE_ZIP_NAME = "AdGod-RootCA-Magisk.zip"
 
     /**

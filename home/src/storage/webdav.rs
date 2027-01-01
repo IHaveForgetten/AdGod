@@ -222,7 +222,7 @@ fn backup_filename_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"^adgod-backup-(desktop|android|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$",
+            r"^adgod-backup-(desktop|macos|android|ios|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$",
         )
         .expect("valid backup filename regex")
     })
@@ -1652,6 +1652,9 @@ mod tests {
 
         assert!(validate_backup_filename("adgod-backup-home-20261227-120000.json").is_ok());
         assert!(validate_backup_filename("adgod-backup-desktop-20261227-120000.adgod.enc.json").is_ok());
+        assert!(validate_backup_filename("adgod-backup-macos-20261227-120000.json").is_ok());
+        assert!(validate_backup_filename("adgod-backup-ios-20261227-120000.adgod.enc.json").is_ok());
+        assert!(validate_backup_filename("adgod-backup-linux-20261227-120000.json").is_err());
         assert!(validate_backup_filename("../adgod-backup-home-20261227-120000.json").is_err());
         assert!(validate_backup_filename("sub/adgod-backup-home-20261227-120000.json").is_err());
         assert!(validate_backup_filename("evil.json").is_err());
@@ -1668,7 +1671,9 @@ mod tests {
         };
         let entries = vec![
             mk("adgod-backup-desktop-20261220-000000.json", "desktop"),
+            mk("adgod-backup-macos-20261220-120000.json", "macos"),
             mk("adgod-backup-android-20261221-000000.json", "android"),
+            mk("adgod-backup-ios-20261221-120000.json", "ios"),
             mk("adgod-backup-home-20261227-030000.json", "home"),
             mk("adgod-backup-home-20261227-020000.json", "home"),
             mk("adgod-backup-home-20261227-010000.json", "home"),

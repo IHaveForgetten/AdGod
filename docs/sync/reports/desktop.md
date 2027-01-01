@@ -6,6 +6,69 @@
 
 ---
 
+## [T-20270101-03] 升级 Desktop & 扩展至 `1.0.2`，原生扩展 `AdGod for macOS`（Tauri v2）支持并对齐五端 WebDAV 契约
+
+- **状态**：`DONE`
+- **版本**：`1.0.2`（按用户指令升级；全端 5 处清单及扩展打包产物均已校验对齐 `1.0.2`；零新增外部 crate / npm 依赖）
+
+### 改动文件清单
+- **版本与 Bundle 配置**：
+  - `package.json`（`1.0.1` → `1.0.2`）
+  - `src-tauri/Cargo.toml`（`version = "1.0.2"`；`tauri` 增加 `"macos-private-api"` 以匹配 `tauri.conf.json` 的 `macOSPrivateApi: true`，零新增 crate）
+  - `src-tauri/tauri.conf.json`（`1.0.2`、`app.macOSPrivateApi: true`、`bundle.icon` 追加 `"icons/icon.icns"`、新增 `bundle.macOS`：`minimumSystemVersion: "12.0"`、`frameworks: []`、`signingIdentity: null`）
+  - `src-tauri/Info.plist`（新建：注册 `CFBundleURLTypes` `adgod` URL Scheme、`NSHighResolutionCapable`、`LSMinimumSystemVersion: 12.0`）
+  - `src-tauri/icons/icon.icns`（新建：基于 `icon.png` 及现有尺寸 PNG 由 Pillow 生成，含 `icp4`/`icp5`/`icp6`/`ic07`/`ic08`/`ic09`/`ic10`/`ic11`/`ic12`/`ic13`/`ic14` 共 11 个标准 PNG chunk 并通过回环解析校验）
+  - `extension/manifest.json`、`extension/manifest.firefox.json`（`1.0.1` → `1.0.2`），同步刷新 `extension/dist/manifest.json`、`extension/dist-firefox/manifest.json` 并重打 `extension/adgod-firefox.xpi`
+  - `README.md`（新增 `v1.0.2` 全平台支持矩阵：Windows / macOS / Chrome-Edge-Firefox 扩展 / Android / iOS / Home）
+- **五端 WebDAV 兼容（对齐 `PROTOCOL.md` §10 & §11）**：
+  - `src-tauri/src/system/webdav.rs`：`BACKUP_SOURCE_APP` 按编译目标区分（macOS 为 `"macos"`、其他为 `"desktop"`）；`BACKUP_FILE_RE` 扩展为 `^adgod-backup-(desktop|macos|android|ios|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$`；新增五端正则解析、`PROPFIND` 与跨端保留策略隔离单测
+  - `src-tauri/src/dns/home_import.rs`：`export_portable_config_v1` 改用 `BACKUP_SOURCE_APP`；`apply_desktop_extension_v1` 同时接受 `"desktop"` 与 `"macos"` 来源（仍忽略 `android`/`ios`/`home` 扩展节）
+- **macOS 原生系统模块与静态门控（零破坏 Windows 路径）**：
+  - `src-tauri/src/system/win_proxy.rs`：新增纯函数 `parse_networksetup_services`、`parse_networksetup_proxy_endpoint`/`output`、`parse_networksetup_bypass_output`、`merge_macos_bypass_domains`、`is_macos_endpoint_pointing_to`；`#[cfg(target_os = "macos")] mod mac_imp` 通过 `/usr/sbin/networksetup` 实现活跃服务枚举、HTTP/HTTPS 代理快照与启停、绕过域合并（含 `localhost`/`*.localhost`/`tauri.localhost`/`127.0.0.1`/`::1`/`10.0.0.0/8`/`172.16.0.0/12`/`192.168.0.0/16`/`*.local`）、`proxy_backup_macos.json` 异常恢复与上游代理防冲突探测；将 Windows 专有常量/辅助函数门控于 `#[cfg(any(target_os = "windows", test))]`
+  - `src-tauri/src/system/win_autostart.rs`：新增纯函数 `build_launch_agent_plist`（XML 严格转义、`--minimized`、`RunAtLoad: true`、`KeepAlive: false`）；`#[cfg(target_os = "macos")] mod mac_imp` 读写 `~/Library/LaunchAgents/com.adgod.app.plist`
+  - `src-tauri/src/system/win_cert.rs`：新增纯函数 `shell_single_quote`、`escape_applescript_string`、`build_macos_cert_install_script`、`build_macos_cert_uninstall_script`；`#[cfg(target_os = "macos")] mod mac_imp` 使用临时 `.cer` + `/usr/bin/security verify-cert` 与 `/usr/bin/osascript` 提权执行 `security add-trusted-cert` / `remove-trusted-cert`（`Drop` 自动清理临时文件）；macOS 下 Firefox 企业根策略保持安全 no-op
+  - `src-tauri/src/system/win_dns.rs`：新增纯函数 `parse_networksetup_dns_servers`；`#[cfg(target_os = "macos")] mod mac_imp` 使用 `extern "C" { fn geteuid() -> u32; }` 判断提权状态，通过 `/usr/sbin/networksetup -setdnsservers` 设置 `127.0.0.1` / `Empty` 并调用 `/usr/bin/dscacheutil -flushcache`
+  - `src-tauri/src/system/win_window.rs`：`#[cfg(target_os = "macos")]` 调用 `window_vibrancy::apply_vibrancy(window, NSVisualEffectMaterial::HudWindow, None, Some(12.0))` 与 `clear_vibrancy`
+  - `src-tauri/src/lib.rs`：`app.run` 新增 `#[cfg(target_os = "macos")] RunEvent::Opened { urls }`（处理 `adgod://` 与 `.adgod-home.json` `file://` 深链，写入 `pending_home_import`、唤起主窗口并广播 `"adgod-home-import"`）与 `RunEvent::Reopen`（点击 Dock 恢复窗口）
+  - `src-tauri/src/commands.rs`：`DashboardSnapshot` 新增 `platform: String`（`"macos"` / `"windows"` / 其他 OS）；`open_local_path` 支持 macOS `/usr/bin/open`（`select_file` 使用 `-R`）；`download_windivert_driver` 与 `CaptureMode::WinDivert` 在非 Windows 目标显式返回不支持提示；门控 Windows 专用 WinDivert 导入
+  - `src-tauri/src/proxy/windivert.rs`：`c_char`/`c_void`/`CString` 导入门控至 `#[cfg(target_os = "windows")]`
+- **前端平台感知与五端徽章**：
+  - `src/types/ipc.ts`：`DashboardSnapshot.platform`；`WebDavBackupEntry.sourceApp` 联合类型扩展 `"macos"` 与 `"ios"`
+  - `src/components/WebDavBackupCard.tsx`、`src/i18n/{zh-CN,en-US}.ts`：新增 `macos`（`AdGod for macOS`）与 `ios`（`AdGod for iOS`）徽章与双语词条；恢复弹窗将 `"macos"` 与 `"desktop"` 视为同系桌面扩展配置
+  - `src/pages/SettingsPage.tsx`、`src/components/OnboardingWizard.tsx`、`src/pages/HomePage.tsx`：按 `isMac = snapshot.platform === "macos"` 在 macOS 隐藏 Windows 专属 WinDivert 卡片/向导项/状态提示及 Firefox Windows 注册表策略开关，自启/根证书/系统代理文案适配 macOS（`LaunchAgent` / `System Keychain` / `networksetup`）
+
+### 静态审计与编译校验
+- 全仓扫描 `src-tauri/src/**/*.rs` 确认 `windows::`、`winreg::`、`std::os::windows`、`CREATE_NO_WINDOW`、`explorer.exe`、`powershell` 均严格位于 `#[cfg(target_os = "windows")]` 门控内。
+- 核对 macOS 专属 API 签名：`tauri 2.13.1` `RunEvent::Opened { urls }` / `RunEvent::Reopen { .. }`、`window-vibrancy 0.8.1` `apply_vibrancy` / `clear_vibrancy`。
+- 提前静态修复 macOS `rustc` 类型推断隐患：`win_dns.rs` 与 `win_cert.rs` 中 `Command::args([...])` 混用 `&'static str` 与 `&String` 改为显式 `.as_str()`。
+- **Rust 单元测试**（`$env:CARGO_INCREMENTAL="0"; cargo test --manifest-path e:\WorkSpace\AdGod\src-tauri\Cargo.toml --lib --release -j 1`）：**`63 passed; 0 failed; 1 ignored`**（`0.68s`，含 7 项新增测试：`five_platform_backup_regex_and_cross_end_retention_isolation`、`builds_valid_escaped_macos_launch_agent_plist`、`builds_safe_macos_keychain_applescript_commands`、`parses_networksetup_dns_servers_output`、`parses_networksetup_services_and_skips_disabled`、`parses_networksetup_proxy_and_bypass_outputs`、`win_override_and_normalize_helpers_still_work`；仅保留原有 12 条 `rustls` deprecation 警告，零新增警告）。
+- **前端与扩展打包**：`esbuild.exe` + Python 构建 `dist/`（退出码 `0`，`1072ms`）；`pack_xpi.py` 重打 `adgod-firefox.xpi`（33 文件）；校验 5 处清单及 `extension/dist`、`extension/dist-firefox`、`.xpi` 内 `manifest.json` 均为 **`1.0.2`**。
+- **Release 构建**（`$env:CARGO_INCREMENTAL="0"; cargo build --manifest-path e:\WorkSpace\AdGod\src-tauri\Cargo.toml --release --features custom-protocol -j 1`）：退出码 `0`（仅原有 5 条 `rustls` deprecation 警告；首次构建遇已知 `rustc 1.100.0` `0xc0000005` 瞬态崩溃，重试一次即通过；按任务要求暂未重打 NSIS 安装包）。
+
+### 产物路径与字节大小
+| 产物 | 路径 | 字节大小 | 修改时间 |
+| :--- | :--- | ---: | :--- |
+| Windows 主程序 | `E:\WorkSpace\AdGod\src-tauri\target\release\adgod.exe` | `28,050,432 B` | `2027-01-01 15:19:26` |
+| macOS 应用图标 | `E:\WorkSpace\AdGod\src-tauri\icons\icon.icns` | `262,555 B` | `2027-01-01 14:48:17` |
+| macOS Info.plist | `E:\WorkSpace\AdGod\src-tauri\Info.plist` | `599 B` | `2027-01-01 14:48:07` |
+| Firefox 扩展包 | `E:\WorkSpace\AdGod\extension\adgod-firefox.xpi` | `141,694 B` | `2027-01-01 14:48:18` |
+| 前端 HTML | `E:\WorkSpace\AdGod\dist\index.html` | `2,513 B` | `2027-01-01 14:50:17` |
+| 前端 JS | `E:\WorkSpace\AdGod\dist\assets\index.js` | `531,661 B` | `2027-01-01 14:50:17` |
+| 前端 CSS | `E:\WorkSpace\AdGod\dist\assets\index.css` | `30,252 B` | `2027-01-01 14:50:17` |
+
+### 红线核验
+- 宿主机 Windows 系统代理未改：`ProxyEnable=1 ProxyServer=127.0.0.1:7890`
+- `e:\WorkSpace\RustGuard` 保持空目录（`0` items）
+- 用户正在运行的 `C:\Users\VOS-User\AppData\Local\AdGod\adgod.exe`（PID `12908`）未触碰
+- 未执行任何 `git checkout` / `git reset` / `git clean` / `git rm`
+
+### 跨端问题与后续建议
+- macOS 分支代码在 Windows 上已完成全量静态审查与纯函数单测，建议推送后由 GitHub Actions `macos-latest` 云端实机验证 `.app` / `.dmg` 构建与首次运行体验。
+- 如后续需要在 macOS 下支持针对浏览器的 HTTPS 解密（非 Windows 下 `process_lookup` 暂返回 `"Unknown App"`），可在独立任务中补充基于 `libproc`/`lsof` 的进程识别与 macOS 浏览器名称匹配。
+- **补充**：`src-tauri/src/system/webdav_sync.rs` 已复用 `BACKUP_SOURCE_APP`，无需额外改动即可在 macOS 上以 `"macos"` 标识参与五端同步。
+
+---
+
 ## [T-20270101-01] 重新打包包含 WebDAV 双向智能同步的 Windows NSIS 安装包（`AdGod_1.0.1_x64-setup.exe`）
 
 - **状态**：`DONE`

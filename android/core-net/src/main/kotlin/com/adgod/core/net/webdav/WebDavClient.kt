@@ -377,7 +377,7 @@ class WebDavClient(
         if (settings.username.isNotEmpty() || settings.password.isNotEmpty()) {
             builder.header("Authorization", Credentials.basic(settings.username, settings.password, Charsets.UTF_8))
         }
-        builder.header("User-Agent", "AdGod-Android/1.0.1")
+        builder.header("User-Agent", "AdGod-Android/1.0.2")
         return builder
     }
 

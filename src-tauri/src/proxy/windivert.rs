@@ -1,6 +1,7 @@
 use crate::proxy::process_lookup::ProcessInfo;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "windows")]
 use std::ffi::{c_char, c_void, CString};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};

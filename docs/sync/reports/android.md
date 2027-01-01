@@ -4,6 +4,39 @@
 
 ---
 
+## [T-20270101-04] 2027-01-01 14:50 — Android 端升级至 `1.0.2`（`versionCode = 10002`）并扩展 WebDAV 五端 `sourceApp` 兼容
+- **Task ID**：`T-20270101-04`
+- **状态**：`DONE`（按要求未主动执行 `adb install`）
+- **版本与红线**：`AdGod for Android` 已按用户明确要求升级至 **`v1.0.2`（`versionCode = 10002`）**；保留 `android/gradle.properties`；零新增外部 Gradle 依赖；仅修改 `android/` 与本回执文件。
+- **改动文件清单**：
+  1. **版本号升级（全量生产代码无残留 `1.0.1` / `10001`）**：
+     - `android/app/build.gradle.kts`：`versionCode = 10002`、`versionName = "1.0.2"`
+     - `android/core-net/src/main/kotlin/com/adgod/core/net/cert/MagiskCaModuleBuilder.kt`：`MODULE_VERSION = "v1.0.2"`、`MODULE_VERSION_CODE = 10002`
+     - `android/app/src/main/java/com/adgod/android/ui/settings/SettingsScreen.kt`：关于页 `subtitle = "Version 1.0.2"`
+     - `android/core-engine/src/main/kotlin/com/adgod/core/engine/FilterUpdater.kt`：`User-Agent` 更新为 `"AdGod-Android/1.0.2"`
+     - `android/core-net/src/main/kotlin/com/adgod/core/net/webdav/WebDavClient.kt`：`User-Agent` 更新为 `"AdGod-Android/1.0.2"`
+     - *（核查 `android/` 仅 `AdGodHomeImportTest.kt` / `AdGodHomeNetTests.kt` 中 mock Home 服务端 JSON 样例仍含 `"version": "1.0.1"`，属协议版本解析夹具，刻意保留。）*
+  2. **五端 WebDAV `sourceApp` 兼容（对齐 `PROTOCOL.md` §10.2）**：
+     - `android/core-model/src/main/kotlin/com/adgod/core/model/WebDavModels.kt`：`ALLOWED_SOURCE_APPS` 扩展为 `setOf("desktop", "macos", "android", "ios", "home")`；`BACKUP_FILE_REGEX` 扩展为 `^adgod-backup-(desktop|macos|android|ios|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$`；`pruneOldBackups` 保留清理仍严格仅清理 `"android"` 旧备份。
+     - `android/app/src/main/java/com/adgod/android/ui/settings/WebDavBackupSection.kt`：补充 `"macos" -> "macOS"` 与 `"ios" -> "iOS"` 来源端徽章。
+     - 核查 `android/core-model/src/main/kotlin/com/adgod/core/model/AdGodHomeImport.kt`：未对 `target` 做白名单限制，天然兼容 `macos`/`ios`。
+  3. **单测更新**：
+     - `android/core-net/src/test/kotlin/com/adgod/core/net/MagiskCaModuleBuilderTest.kt`：更新断言为 `version=v1.0.2` 与 `versionCode=10002`。
+     - `android/core-model/src/test/kotlin/com/adgod/core/model/WebDavModelsTest.kt`：新增 `macos`（明文）与 `ios`（加密）备份文件名解析通过断言，非法平台改测 `linux`。
+     - `android/core-net/src/test/kotlin/com/adgod/core/net/WebDavNetTests.kt`：回环 mock 预置 `macos` 与 `ios` 备份，验证列表返回全部 6 份（2 android + 1 desktop + 1 macos + 1 ios + 1 home）且保留清理绝不误删 `desktop`/`macos`/`ios`/`home`，删除 1 份 android 后剩余 5 份。
+- **单测、构建与产物摘要**：
+  - 全量命令：`.\gradlew.bat :core-model:test :core-engine:test :core-data:test :core-net:test :app:testDebugUnitTest :app:assembleDebug :app:compileReleaseKotlin --max-workers=2`
+  - 结果：`BUILD SUCCESSFUL in 1m 40s`，`GRADLE_EXIT=0`，`HS_ERR_COUNT=0`
+  - **准确单测统计（76 / 76 通过，0 失败，0 错误，0 跳过）**：`:core-model` `23`、`:core-engine` `9`、`:core-data` `4`、`:core-net` `34`、`:app` `6`
+  - **APK 产物**：
+    - 路径：`e:\WorkSpace\AdGod\android\app\build\outputs\apk\debug\app-debug.apk`
+    - 字节大小：`23,304,963` B
+    - SHA-256：`f1b6ca50567d18df7eb1cf71ef8194d502498cbb09755378f160d5288ad255a9`
+    - `aapt2 dump badging`：`package: name='com.adgod.android' versionCode='10002' versionName='1.0.2'`、`application-label:'AdGod'`
+- **跨端问题**：无。
+
+---
+
 ## [T-20261231-08] 2027-01-01 00:40 — Android 端新增 WebDAV 双向智能同步（含复核返修：内置墓碑二次同步防复活 + 基线分区隔离）
 - **Task ID**：`T-20261231-08`
 - **状态**：`DONE`（按要求未主动执行 `adb install`）

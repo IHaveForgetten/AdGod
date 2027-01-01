@@ -885,9 +885,19 @@ dialog::backdrop {
   color: var(--info);
 }
 
+.badge-src-macos {
+  background: light-dark(rgba(79, 70, 229, 0.12), rgba(129, 140, 248, 0.2));
+  color: light-dark(#4338ca, #a5b4fc);
+}
+
 .badge-src-android {
   background: var(--threat-soft);
   color: var(--threat);
+}
+
+.badge-src-ios {
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .webdav-sync-section {

@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 
 pub const TASK_NAME: &str = "AdGod AutoStart";
 pub const RUN_REG_VALUE: &str = "AdGod";
+#[cfg(target_os = "windows")]
 const RUN_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub const MACOS_LAUNCH_AGENT_LABEL: &str = "com.adgod.app";
+pub const MACOS_LAUNCH_AGENT_FILE: &str = "com.adgod.app.plist";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +69,76 @@ pub fn build_task_xml(exe_path: &str, working_dir: &str) -> String {
   </Actions>
 </Task>"#
     )
+}
+
+pub fn build_launch_agent_plist(exe_path: &str) -> String {
+    let exe = escape_xml(exe_path);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{MACOS_LAUNCH_AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe}</string>
+    <string>--minimized</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(target_os = "macos")]
+mod mac_imp {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn launch_agent_path() -> Result<PathBuf, String> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .or_else(|| directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()))
+            .ok_or_else(|| "无法确定 macOS 用户主目录".to_string())?;
+        Ok(home.join("Library").join("LaunchAgents").join(MACOS_LAUNCH_AGENT_FILE))
+    }
+
+    pub fn get_autostart_status() -> AutostartStatus {
+        let enabled = launch_agent_path().map(|p| p.is_file()).unwrap_or(false);
+        AutostartStatus {
+            enabled,
+            elevated_task: false,
+            registry_entry: false,
+        }
+    }
+
+    pub fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+        let path = launch_agent_path()?;
+        if !enabled {
+            if path.exists() {
+                std::fs::remove_file(&path)
+                    .map_err(|e| format!("移除 macOS LaunchAgent 失败: {e}"))?;
+            }
+            return Ok(get_autostart_status());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建 LaunchAgents 目录失败: {e}"))?;
+        }
+        let exe = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败: {e}"))?;
+        let exe_path = exe.to_string_lossy().to_string();
+        let plist = build_launch_agent_plist(&exe_path);
+        std::fs::write(&path, plist)
+            .map_err(|e| format!("写入 macOS LaunchAgent 失败: {e}"))?;
+        Ok(get_autostart_status())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -235,7 +308,11 @@ pub fn get_autostart_status() -> AutostartStatus {
             registry_entry,
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_imp::get_autostart_status()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         AutostartStatus::default()
     }
@@ -268,7 +345,12 @@ pub fn set_autostart(enabled: bool, require_admin: bool) -> Result<AutostartStat
         }
         Ok(get_autostart_status())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = require_admin;
+        mac_imp::set_autostart(enabled)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (enabled, require_admin);
         Ok(AutostartStatus::default())
@@ -336,5 +418,16 @@ mod tests {
         assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
         assert!(xml.contains("Ad&amp;God &lt;v1&gt;\\AdGod.exe"));
         assert!(xml.contains("Ad&amp;God &lt;v1&gt;"));
+    }
+
+    #[test]
+    fn builds_valid_escaped_macos_launch_agent_plist() {
+        let plist = build_launch_agent_plist("/Applications/Ad&God <v1>/AdGod.app/Contents/MacOS/AdGod");
+        assert!(plist.contains("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        assert!(plist.contains("<string>com.adgod.app</string>"));
+        assert!(plist.contains("<string>/Applications/Ad&amp;God &lt;v1&gt;/AdGod.app/Contents/MacOS/AdGod</string>"));
+        assert!(plist.contains("<string>--minimized</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
+        assert!(plist.contains("<key>KeepAlive</key>\n  <false/>"));
     }
 }

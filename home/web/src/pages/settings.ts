@@ -78,10 +78,42 @@ interface WebDavSyncResult {
 
 interface WebDavBackupEntry {
   fileName: string;
-  sourceApp: "desktop" | "android" | "home" | string;
+  sourceApp: "desktop" | "macos" | "android" | "ios" | "home" | string;
   encrypted: boolean;
   sizeBytes: number;
   lastModified?: string | null;
+}
+
+type ImportTarget = "desktop" | "macos" | "android" | "ios";
+
+function formatSourceAppLabel(sourceApp: string): string {
+  switch (sourceApp) {
+    case "desktop":
+      return "Windows";
+    case "macos":
+      return "macOS";
+    case "android":
+      return "Android";
+    case "ios":
+      return "iOS";
+    case "home":
+      return "Home";
+    default:
+      return sourceApp;
+  }
+}
+
+function formatSourceAppBadgeClass(sourceApp: string): string {
+  switch (sourceApp) {
+    case "home":
+    case "desktop":
+    case "macos":
+    case "android":
+    case "ios":
+      return `badge-src-${sourceApp}`;
+    default:
+      return "badge-muted";
+  }
 }
 
 function fmtBytes(bytes: number): string {
@@ -159,7 +191,7 @@ function buildPreviewDeepLink(
   cid: string,
   insecure: boolean,
   sync: boolean,
-  target: "desktop" | "android",
+  target: ImportTarget,
   status: ServerStatus,
   info: V1Info | null
 ): string {
@@ -273,6 +305,8 @@ export async function renderSettingsPage(
   const availDot = Boolean(v1Info?.dnsAddresses.dot);
   const availDoq = Boolean(v1Info?.dnsAddresses.doq);
   let selectedProto: "doh" | "dot" | "doq" | "udp" = availDoh ? "doh" : availDot ? "dot" : "udp";
+  let desktopTarget: "desktop" | "macos" = "desktop";
+  let mobileTarget: "android" | "ios" = "android";
   let desktopCid = "desktop-win";
   let androidCid = "android-phone";
   let registerClient = false;
@@ -559,7 +593,13 @@ export async function renderSettingsPage(
         <div class="import-target-card">
           <div class="space-between">
             <h4>${esc(t("importDesktopTitle"))}</h4>
-            <span class="badge badge-info" id="imp-desktop-proto-badge">DoH / DoT / UDP</span>
+            <div class="row" style="gap:6px;">
+              <select class="select" id="imp-desktop-target" style="width:auto;padding:3px 8px;font-size:12px;">
+                <option value="desktop" selected>Windows</option>
+                <option value="macos">macOS</option>
+              </select>
+              <span class="badge badge-info" id="imp-desktop-proto-badge">DoH / DoT / UDP</span>
+            </div>
           </div>
           <pre class="code-box" id="imp-desktop-preview"></pre>
           <div class="import-actions">
@@ -572,7 +612,13 @@ export async function renderSettingsPage(
         <div class="import-target-card">
           <div class="space-between">
             <h4>${esc(t("importAndroidTitle"))}</h4>
-            <span class="badge badge-ok" id="imp-android-proto-badge">DoH / DoT / DoQ / UDP</span>
+            <div class="row" style="gap:6px;">
+              <select class="select" id="imp-mobile-target" style="width:auto;padding:3px 8px;font-size:12px;">
+                <option value="android" selected>Android</option>
+                <option value="ios">iOS</option>
+              </select>
+              <span class="badge badge-ok" id="imp-android-proto-badge">DoH / DoT / DoQ / UDP</span>
+            </div>
           </div>
           <div id="imp-android-loopback-warn" class="notice warn" style="display:none;">${esc(t("importHostLoopbackWarn"))}</div>
           <div class="qr-box">
@@ -661,13 +707,18 @@ sh setup-dnsmasq.sh --mode restore</pre>
   const dPrev = container.querySelector("#imp-desktop-preview") as HTMLElement;
   const aPrev = container.querySelector("#imp-android-preview") as HTMLElement;
   const dProtoBadge = container.querySelector("#imp-desktop-proto-badge") as HTMLElement;
+  const aProtoBadge = container.querySelector("#imp-android-proto-badge") as HTMLElement;
+  const dTargetSel = container.querySelector("#imp-desktop-target") as HTMLSelectElement;
+  const mTargetSel = container.querySelector("#imp-mobile-target") as HTMLSelectElement;
 
   const currentKey = () =>
-    JSON.stringify([selectedHost, selectedProto, androidCid, registerClient, includeReadOnlyToken, syncConfig, allowInsecureTls]);
+    JSON.stringify([selectedHost, selectedProto, mobileTarget, androidCid, registerClient, includeReadOnlyToken, syncConfig, allowInsecureTls]);
 
   const readControls = () => {
     selectedHost = hostInp.value.trim();
     selectedProto = (protoSel.value as any) || "udp";
+    desktopTarget = dTargetSel.value === "macos" ? "macos" : "desktop";
+    mobileTarget = mTargetSel.value === "ios" ? "ios" : "android";
     desktopCid = dCidInp.value.trim();
     androidCid = aCidInp.value.trim();
     registerClient = regCb.checked;
@@ -703,13 +754,23 @@ sh setup-dnsmasq.sh --mode restore</pre>
         : selectedProto.toUpperCase();
     dProtoBadge.textContent = deskProtoNote;
 
+    const mobProtoNote =
+      mobileTarget === "ios" && selectedProto === "doq"
+        ? isZh()
+          ? "DoQ -> 自动回退 DoH/DoT/UDP"
+          : "DoQ -> fallback DoH/DoT/UDP"
+        : mobileTarget === "ios"
+        ? "DoH / DoT / UDP"
+        : "DoH / DoT / DoQ / UDP";
+    aProtoBadge.textContent = mobProtoNote;
+
     dPrev.textContent =
-      `API: ${ep.apiUrl}\n` +
+      `Target: ${desktopTarget === "macos" ? "macOS" : "Windows"} | API: ${ep.apiUrl}\n` +
       `DNS: ${selectedProto === "doh" ? ep.doh || ep.udp : selectedProto === "dot" ? ep.dot || ep.udp : selectedProto === "doq" ? ep.doq || ep.doh || ep.udp : "udp://" + ep.udp}\n` +
       `ClientID: ${desktopCid || "(none)"}`;
 
     aPrev.textContent =
-      `API: ${ep.apiUrl}\n` +
+      `Target: ${mobileTarget === "ios" ? "iOS" : "Android"} | API: ${ep.apiUrl}\n` +
       `Proto: ${selectedProto.toUpperCase()} | ClientID: ${androidCid || "(none)"}`;
 
     const key = currentKey();
@@ -728,7 +789,7 @@ sh setup-dnsmasq.sh --mode restore</pre>
         mintedBadge.style.display = "none";
         qrHost.innerHTML = `<div class="qr-placeholder"><div>${esc(t("importQrNeedClick"))}</div><button type="button" class="btn btn-primary btn-sm" id="imp-gen-qr">${esc(t("importGenTokenQr"))}</button></div>`;
         qrHost.querySelector("#imp-gen-qr")?.addEventListener("click", async () => {
-          const res = await requestProfile("android");
+          const res = await requestProfile(mobileTarget);
           if (res) {
             mintedAndroid = res;
             mintedAndroidKey = currentKey();
@@ -744,7 +805,7 @@ sh setup-dnsmasq.sh --mode restore</pre>
         androidCid,
         allowInsecureTls,
         syncConfig,
-        "android",
+        mobileTarget,
         status,
         v1Info
       );
@@ -756,9 +817,10 @@ sh setup-dnsmasq.sh --mode restore</pre>
     }
   };
 
-  const requestProfile = async (target: "desktop" | "android"): Promise<ClientImportProfileResp | null> => {
+  const requestProfile = async (target: ImportTarget): Promise<ClientImportProfileResp | null> => {
     readControls();
-    const cid = target === "desktop" ? desktopCid : androidCid;
+    const isMobile = target === "android" || target === "ios";
+    const cid = isMobile ? androidCid : desktopCid;
     if (!isValidHost(selectedHost)) {
       toast(t("importInvalidHost"), true);
       return null;
@@ -772,8 +834,8 @@ sh setup-dnsmasq.sh --mode restore</pre>
       return null;
     }
 
-    // Reuse already-minted Android profile when settings unchanged so we don't issue duplicate tokens
-    if (target === "android" && includeReadOnlyToken && mintedAndroid && mintedAndroidKey === currentKey()) {
+    // Reuse already-minted mobile profile when settings unchanged so we don't issue duplicate tokens
+    if (isMobile && includeReadOnlyToken && mintedAndroid && mintedAndroidKey === currentKey()) {
       return mintedAndroid;
     }
 
@@ -791,7 +853,7 @@ sh setup-dnsmasq.sh --mode restore</pre>
           syncConfig,
         }),
       });
-      if (target === "android" && includeReadOnlyToken) {
+      if (isMobile && includeReadOnlyToken) {
         mintedAndroid = res;
         mintedAndroidKey = currentKey();
         renderImportPreview();
@@ -810,6 +872,24 @@ sh setup-dnsmasq.sh --mode restore</pre>
     }
   };
 
+  dTargetSel.addEventListener("change", () => {
+    const next = dTargetSel.value === "macos" ? "macos" : "desktop";
+    if (next === "macos" && dCidInp.value.trim() === "desktop-win") {
+      dCidInp.value = "macos-mac";
+    } else if (next === "desktop" && dCidInp.value.trim() === "macos-mac") {
+      dCidInp.value = "desktop-win";
+    }
+    renderImportPreview();
+  });
+  mTargetSel.addEventListener("change", () => {
+    const next = mTargetSel.value === "ios" ? "ios" : "android";
+    if (next === "ios" && aCidInp.value.trim() === "android-phone") {
+      aCidInp.value = "ios-iphone";
+    } else if (next === "android" && aCidInp.value.trim() === "ios-iphone") {
+      aCidInp.value = "android-phone";
+    }
+    renderImportPreview();
+  });
   hostSel.addEventListener("change", () => {
     hostInp.value = hostSel.value;
     renderImportPreview();
@@ -818,29 +898,29 @@ sh setup-dnsmasq.sh --mode restore</pre>
   [protoSel, regCb, tokCb, syncCb, insecCb].forEach((el) => el.addEventListener("change", renderImportPreview));
 
   container.querySelector("#imp-desktop-open")?.addEventListener("click", async () => {
-    const res = await requestProfile("desktop");
+    const res = await requestProfile(desktopTarget);
     if (res) window.location.href = res.deepLink;
   });
   container.querySelector("#imp-desktop-copy")?.addEventListener("click", async () => {
-    const res = await requestProfile("desktop");
+    const res = await requestProfile(desktopTarget);
     if (res) await copyText(res.deepLink, t("copied"));
   });
   container.querySelector("#imp-desktop-dl")?.addEventListener("click", async () => {
-    const res = await requestProfile("desktop");
-    if (res) downloadJsonFile(res.profile, "adgod-home-desktop.adgod-home.json");
+    const res = await requestProfile(desktopTarget);
+    if (res) downloadJsonFile(res.profile, `adgod-home-${desktopTarget}.adgod-home.json`);
   });
 
   container.querySelector("#imp-android-open")?.addEventListener("click", async () => {
-    const res = await requestProfile("android");
+    const res = await requestProfile(mobileTarget);
     if (res) window.location.href = res.deepLink;
   });
   container.querySelector("#imp-android-copy")?.addEventListener("click", async () => {
-    const res = await requestProfile("android");
+    const res = await requestProfile(mobileTarget);
     if (res) await copyText(res.deepLink, t("copied"));
   });
   container.querySelector("#imp-android-dl")?.addEventListener("click", async () => {
-    const res = await requestProfile("android");
-    if (res) downloadJsonFile(res.profile, "adgod-home-android.adgod-home.json");
+    const res = await requestProfile(mobileTarget);
+    if (res) downloadJsonFile(res.profile, `adgod-home-${mobileTarget}.adgod-home.json`);
   });
 
   renderImportPreview();
@@ -1173,7 +1253,7 @@ sh setup-dnsmasq.sh --mode restore</pre>
         <div class="small muted">${esc(t("wdColFile"))}</div>
         <div class="mono fw-600" style="word-break:break-all;">${esc(entry.fileName)}</div>
         <div class="row mt-1" style="gap:6px;">
-          <span class="badge badge-src-${esc(entry.sourceApp)}">${esc(entry.sourceApp)}</span>
+          <span class="badge ${esc(formatSourceAppBadgeClass(entry.sourceApp))}">${esc(formatSourceAppLabel(entry.sourceApp))}</span>
           <span class="badge ${entry.encrypted ? "badge-ok" : "badge-muted"}">${esc(entry.encrypted ? t("wdEncrypted") : t("wdPlaintext"))}</span>
           <span class="small muted mono">${esc(fmtBytes(entry.sizeBytes))}</span>
         </div>
@@ -1293,7 +1373,7 @@ sh setup-dnsmasq.sh --mode restore</pre>
       .map(
         (entry, idx) => `<tr>
           <td class="mono webdav-file-cell">${esc(entry.fileName)}</td>
-          <td><span class="badge badge-src-${esc(entry.sourceApp)}">${esc(entry.sourceApp)}</span></td>
+          <td><span class="badge ${esc(formatSourceAppBadgeClass(entry.sourceApp))}">${esc(formatSourceAppLabel(entry.sourceApp))}</span></td>
           <td><span class="badge ${entry.encrypted ? "badge-ok" : "badge-muted"}">${esc(entry.encrypted ? t("wdEncrypted") : t("wdPlaintext"))}</span></td>
           <td class="mono small">${esc(fmtBytes(entry.sizeBytes))}</td>
           <td class="small muted">${esc(entry.lastModified ? fmtDateTimeLocal(entry.lastModified) : "—")}</td>

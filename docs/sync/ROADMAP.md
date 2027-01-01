@@ -1,15 +1,15 @@
 # AdGod 全局需求看板与依赖图（ROADMAP）
 
 > **维护方**：总控主对话（Master Coordinator）独占维护；各子对话仅只读参考。
-> **最后更新**：2027-01-01 ｜ **统一版本**：`1.0.1`
-> **调度模式**：总控内部直连三端子代理（`adgod-desktop-worker` / `adgod-android-worker` / `adgod-home-worker`）+ `docs/sync/` 持久文档（免手动复制；`MCP Agent Mail` 已停用）｜ 规则文件 [AGENTS.md](../../AGENTS.md)
+> **最后更新**：2027-01-01 ｜ **统一版本**：`1.0.2`
+> **调度模式**：总控内部直连各端子代理（`adgod-desktop-worker` / `adgod-android-worker` / `adgod-ios-worker` / `adgod-home-worker` / `adgod-ops-worker`）+ `docs/sync/` 持久文档（免手动复制；`MCP Agent Mail` 已停用）｜ 规则文件 [AGENTS.md](../../AGENTS.md)
 
 ---
 
 ## 1. 全局红线速查
 
-- **品牌与视觉**：品牌名严格为 `AdGod`（`A`、`G` 大写：`AdGod`、`AdGod AdBlocker`、`AdGod for Android`、`AdGod Home`），主强调色 `#67B279`。
-- **版本号冻结**：全端当前为 `1.0.1`（Android `versionCode = 10001`）；未经用户明确要求，任何端均不得擅自修改版本号。
+- **品牌与视觉**：品牌名严格为 `AdGod`（`A`、`G` 大写：`AdGod`、`AdGod AdBlocker`、`AdGod for macOS`、`AdGod for Android`、`AdGod for iOS`、`AdGod Home`），主强调色 `#67B279`。
+- **版本号冻结**：全端当前为 `1.0.2`（Android `versionCode = 10002`，iOS `CURRENT_PROJECT_VERSION = 10002`）；未经用户明确要求，任何端均不得擅自修改版本号。
 - **环境与并发红线**：
   - 宿主机为 Windows PowerShell 5.1（严禁使用 `&&` / `||`）。
   - 严禁修改 Windows 系统代理（`127.0.0.1:7890` / FlClash），严禁触碰 `e:\WorkSpace\RustGuard`。
@@ -19,13 +19,14 @@
 
 ---
 
-## 2. 三端基线全景表（v1.0.1）
+## 2. 全平台基线全景表（v1.0.2）
 
 | 端 | 独占目录与文档 | 技术栈与基线能力 | 已核验测试与构建产物（磁盘实测） | 待关注 / 备选后续项 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Desktop & Extension** | 目录：`src/`、`src-tauri/`、`extension/`、`package.json`、`README.md`<br>任务单：[tasks/desktop.md](./tasks/desktop.md)<br>回执：[reports/desktop.md](./reports/desktop.md)（已提交 `T-20261231-07` / `T-20261231-02` 回执） | Windows 11 Tauri v2 + Rust + React 19 客户端（高仿 AdGuard v8.0、5 步引导、代理防冲突自动串联、WinDivert 2.2.2 含回环代理 NAT、管理员计划任务静默自启+PT10S 延迟+延迟创建 WebView2/数据目录隔离/自愈看门狗、`$redirect`/Scriptlets/HTML 过滤、SQLite 统计、WebDAV 云端加密备份/恢复与三方基线 LWW 双向智能同步、全局 `ErrorBoundary` 与原子导航栈）+ Chrome/Edge/Firefox MV3 扩展 + `127.0.0.1:18081` 联动桥 + 局域网 `AdGod Home` 一键探测、`adgod://home` 深度链接、单实例转发、确认弹窗与 Schema v1 互导 | Rust：`cargo test --lib --release` → `56 passed; 0 failed; 1 ignored`<br>`dist/assets/index.js`（`530,480 B`，2027-01-01）<br>`src-tauri/target/release/adgod.exe`（`28,119,040 B`，2027-01-01 00:34）<br>`src-tauri/target/release/bundle/nsis/AdGod_1.0.1_x64-setup.exe`（`7,136,529 B`，2027-01-01 09:54，含 WebDAV 双向同步）<br>`extension/adgod-firefox.xpi`（`141,694 B`，2026-12-26 23:58） | 扩展产物均新于源码；如需分发含 WebDAV 双向同步的桌面安装包，后续按需重打 NSIS 即可。 |
-| **Android**（AdGod for Android） | 目录：`android/`（`versionCode = 10001`）<br>任务单：[tasks/android.md](./tasks/android.md)<br>回执：[reports/android.md](./reports/android.md)（已提交 `T-20261231-08` / `T-20261231-05` 回执） | 5 模块 Gradle 工程（`:core-model` / `:core-engine` / `:core-data` / `:core-net` / `:app`），Kotlin `2.1.0` + Jetpack Compose M3，本地 `VpnService`（`Os.poll` 真休眠 TUN 读循环 + `Socket.bind` 有效 FD 全双工 + DoH HTTP/1.1 + 可取消 5s 半关闭定时器 + 严格白名单规则解析/路径保留/纯域名 SNI + RFC 7323 WScale 窗口流控与重传/8s 无 RST 挥手 + 隔离线程池与 NIO UDP Selector + 长连接 `soTimeout=0` + 异步统计与节流日志）、Root/Magisk（按官方规范支持 Magisk / KernelSU / SukiSU / APatch `su --mount-master` 与 `/data/adb/{ksud,apd}` CLI、含 Android 14–15 APEX Conscrypt 跨命名空间注入与原生 CA 数量安全门槛）系统 CA 模块一键安装与 ZIP 导出、全版本 SQLite 3.x 兼容统计、Schema v1 导入导出、`AdGod Home` 一键导入、WebDAV 云端加密备份/恢复与三方基线 LWW 双向智能同步（含全协议 DNS 上游与 12s 防抖自动同步）、纯白底直接复用桌面端高清原图 PNG 图标（含应用内原图 Logo）、官网 v4.16 5 Tab 扁平 UI 及全链路防闪退加固 | JVM 单测：`76 passed; 0 failed`<br>`:app:compileReleaseKotlin` 通过（0 错误）<br>`android/app/build/outputs/apk/debug/app-debug.apk`（`23,965,170 B`，2027-01-01，SHA-256 `25d762ea...`） | 1. `android/` 根目录残留 2 个历史 JVM 崩溃日志（已被 `.gitignore` 忽略）；<br>2. 可选后续：三端同目录真机 WebDAV 同步联调、远端统计直读与 R8 Release 打包校验。 |
-| **Home**（AdGod Home — NAS / Docker / OpenWrt） | 目录：`home/`<br>任务单：[tasks/home.md](./tasks/home.md)<br>回执：[reports/home.md](./reports/home.md)（已提交 `T-20261231-09` / `T-20261227-07` 回执） | Rust 静态单二进制多协议 DNS（UDP/TCP/DoH/DoT/可选 DoQ）、智能上游与乐观缓存、完整 AdGuard DNS 规则/重写/浏览安全/家长控制/33 项服务禁用/分客户端策略、闪存友好 SQLite WAL 聚合与统计对账、Argon2id + Cookie/Basic/Bearer Token 鉴权、`/api/v1/{info,stats,config}` 跨端接口、`POST /control/client-import-profile` 一键导入（深链、零依赖离线 SVG 二维码、`.adgod-home.json`）、WebDAV 云端加密备份/恢复（`/control/webdav/*`）与三方基线 LWW 双向智能同步（`/control/webdav/sync` & `sync/reset`、白名单只读落地、HTTP 分区原样透传、`12s` 防抖与周期同步）、内嵌 Web 控制台（158.2 KB）、Docker 与 OpenWrt 打包工程 | lib 单测：`26 passed; 0 failed`<br>E2E 集成测试：`3 passed; 0 failed`<br>实机冒烟测试：`11/11` 通过（含 WebDAV 双向同步闭环）<br>`--no-default-features` OpenWrt 裁剪检查通过<br>`home/target/release/adgod-home.exe`（`19,509,248 B`，2027-01-01，SHA-256 `ED18B629...`）<br>`home/web/dist/app.js`（`142,274 B`，2027-01-01） | 多架构 Docker 镜像（`linux/amd64` & `linux/arm64`）与 OpenWrt `.ipk` 尚未在 Linux/CI 环境实际出包。 |
+| **Desktop (Windows & macOS) & Extension** | 目录：`src/`、`src-tauri/`、`extension/`、`package.json`、`README.md`<br>任务单：[tasks/desktop.md](./tasks/desktop.md)<br>回执：[reports/desktop.md](./reports/desktop.md)（已提交 `T-20270101-03` 回执） | Windows 11 & macOS 12+ Tauri v2 + Rust + React 19 客户端（Windows WinDivert 2.2.2 + 计划任务自启 + WebView2 白屏防抖；macOS 原生 `networksetup` 代理/DNS + LaunchAgent 自启 + Keychain 证书 + `adgod://` URL Scheme `RunEvent::Opened` + 毛玻璃窗口 + `icon.icns`；五端 WebDAV 加密备份与三方基线 LWW 双向智能同步；SQLite 统计与 `AdGod Home` 一键导入）+ Chrome/Edge/Firefox MV3 扩展（`1.0.2`） | Rust：`cargo test --lib --release` → `63 passed; 0 failed; 1 ignored`<br>`dist/assets/index.js`（`531,661 B`）<br>`src-tauri/target/release/adgod.exe`（`28,050,432 B`，`1.0.2`）<br>`src-tauri/icons/icon.icns`（`262,555 B`）<br>`extension/adgod-firefox.xpi`（`141,694 B`，`1.0.2`） | macOS `.dmg`（`arm64`/`x64`）与实机 Rust 测试由 `.github/workflows/build-apple-macos-ios.yml` 在 `macos-15` Runner 构建验证。 |
+| **Android**（AdGod for Android） | 目录：`android/`（`1.0.2` / `versionCode = 10002`）<br>任务单：[tasks/android.md](./tasks/android.md)<br>回执：[reports/android.md](./reports/android.md)（已提交 `T-20270101-04` 回执） | 5 模块 Gradle 工程，Kotlin `2.1.0` + Jetpack Compose M3，本地 `VpnService`（Android 15 真机实测全绿）、Magisk / KernelSU / SukiSU / APatch 官方规范系统 CA 模块（`v1.0.2`/`10002`）、SQLite 3.x 兼容统计、`AdGod Home` 一键导入、五端 WebDAV 加密备份与三方基线 LWW 双向智能同步、纯白底桌面原图 PNG 图标、官网 v4.16 5 Tab 扁平 UI | JVM 单测：`76 passed; 0 failed`<br>`:app:compileReleaseKotlin` 通过，`HS_ERR=0`<br>`android/app/build/outputs/apk/debug/app-debug.apk`（`23,304,963 B`，`1.0.2` / `10002`） | 可按需推送真机或打正式签名 Release APK。 |
+| **iOS**（AdGod for iOS） | 目录：`ios/`（`1.0.2` / Build `10002`）<br>任务单：[tasks/ios.md](./tasks/ios.md)<br>回执：[reports/ios.md](./reports/ios.md)（已提交 `T-20270101-06` 回执） | Swift 5.10 + SwiftUI 5 Tab + `AdGodCore` SwiftPM 核心包（零第三方依赖）+ `SafariContentBlocker` 扩展 + `PacketTunnel`（纯 DNS 路由本地 VPN）+ `NEDNSSettingsManager` 系统加密 DNS、`adgod://home` 确认导入、五端 WebDAV `CommonCrypto`+`CryptoKit` 加密备份与三方基线 LWW 双向智能同步、`1024×1024` 纯白不透明图标 | `ios/` `58` 文件本地静态审计 `0` 错误；7 套 `XCTest`（含 PBKDF2 KAT）已就绪<br>`AppIcon-1024.png`（`92,711 B`，RGB 无 Alpha） | 由 `.github/workflows/build-apple-macos-ios.yml` 在 `macos-15` 执行 `swift test` + `xcodegen` + 无签名 `.ipa` 编译验证。 |
+| **Home**（AdGod Home — NAS / Docker / OpenWrt） | 目录：`home/`（`1.0.2`）<br>任务单：[tasks/home.md](./tasks/home.md)<br>回执：[reports/home.md](./reports/home.md)（已提交 `T-20270101-05` 回执） | Rust 静态单二进制多协议 DNS（UDP/TCP/DoH/DoT/可选 DoQ）、AdGuard DNS 规则/重写/浏览安全/家长控制/33 项服务禁用、SQLite WAL 统计对账、Argon2id/Token 鉴权、`/api/v1/*`、`POST /control/client-import-profile` 一键导入（支持 `desktop`/`macos`/`android`/`ios`）、五端 WebDAV 加密备份与双向智能同步、零 CDN Web 控制台（`160.4 KB`）、Docker 与 OpenWrt `1.0.2` 打包工程 | lib 单测：`27 passed; 0 failed`<br>E2E：`3 passed; 0 failed`<br>实机 `1.0.2` 冒烟：`6/6` 通过<br>`--no-default-features --locked` 通过<br>`home/target/release/adgod-home.exe`（`19,513,856 B`，`1.0.2`） | 多架构 Docker 镜像与 Linux 静态包由 `.github/workflows/build-home-docker-openwrt.yml`（默认 `1.0.2`）自动构建。 |
 
 ---
 
@@ -33,6 +34,10 @@
 
 | 任务编号 | 归属端 | 标题 | 优先级 | 前置依赖 | 状态 | 备注 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-20270101-03` | **Desktop (Win & macOS) & Extension** | 升级至 `1.0.2`、原生扩展 `AdGod for macOS`（Tauri v2）与五端 WebDAV 兼容 | `P0` | 无 | `VERIFIED` | 总控验收通过（63/63 单测、`adgod.exe` `28,050,432 B`、`icon.icns`、`Info.plist`、全清单 `1.0.2`） |
+| `T-20270101-04` | **Android** | 升级至 `1.0.2`（`versionCode = 10002`）并扩展 WebDAV 五端 `sourceApp` 兼容 | `P1` | 无 | `VERIFIED` | 总控验收通过（76/76 单测、APK `23,304,963 B`、`1.0.2` / `10002`） |
+| `T-20270101-05` | **Home** | 升级至 `1.0.2`、扩展 WebDAV 五端 `sourceApp` 与一键导入 `macos`/`ios` 适配 | `P1` | 无 | `VERIFIED` | 总控验收通过（27 lib + 3 E2E + OpenWrt + 6/6 `1.0.2` 冒烟、`adgod-home.exe` `19,513,856 B`） |
+| `T-20270101-06` | **iOS** | 从零构建完整 `AdGod for iOS`（`1.0.2`：`AdGodCore` + SwiftUI + Safari + VPN/DNS 隧道） | `P0` | 无 | `VERIFIED` | 总控验收通过（`ios/` 58 文件零第三方依赖、静态审计 0 错误、已配 `macos-15` CI） |
 | `T-20270101-02` | **Home** | 完善 Docker / OpenWrt 一体部署配置（Dockerfile、Compose、Makefile、README 与 LF 校验） | `P1` | 无 | `VERIFIED` | 总控验收通过（11/11 文件严格 LF，`adgod-ops-worker` 已接手打 `.tar.gz` 与新增 CI） |
 | `T-20270101-01` | **Desktop & Extension** | 重打含 WebDAV 双向同步的 Windows NSIS 安装包（`AdGod_1.0.1_x64-setup.exe`） | `P1` | `T-20261231-07` | `VERIFIED` | 总控核验通过（`7,136,529 B`，SHA-256 `B5EB2713...`，版本冻结 `1.0.1`） |
 | `T-20261231-07` | **Desktop & Extension** | 新增 WebDAV 双向智能同步（三方基线墓碑合并、可选范围与自动防抖） | `P1` | 无 | `VERIFIED` | 总控抽查验收通过（56/56 单测、`adgod.exe` `28,119,040 B`，版本冻结 `1.0.1`） |

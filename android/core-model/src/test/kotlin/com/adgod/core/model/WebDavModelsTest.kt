@@ -69,10 +69,24 @@ class WebDavModelsTest {
         assertEquals("desktop", parsedEnc!!.sourceApp)
         assertTrue(parsedEnc.encrypted)
 
+        val parsedMac = WebDavPaths.decodeAndParseBackupFileName(
+            WebDavPaths.buildBackupFileName("macos", encrypted = false, instant = ts)
+        )
+        assertNotNull(parsedMac)
+        assertEquals("macos", parsedMac!!.sourceApp)
+        assertFalse(parsedMac.encrypted)
+
+        val parsedIos = WebDavPaths.decodeAndParseBackupFileName(
+            WebDavPaths.buildBackupFileName("ios", encrypted = true, instant = ts)
+        )
+        assertNotNull(parsedIos)
+        assertEquals("ios", parsedIos!!.sourceApp)
+        assertTrue(parsedIos.encrypted)
+
         assertNull(WebDavPaths.decodeAndParseBackupFileName("../adgod-backup-android-20261227-150405.json"))
         assertNull(WebDavPaths.decodeAndParseBackupFileName("sub%2fadgod-backup-android-20261227-150405.json"))
         assertNull(WebDavPaths.decodeAndParseBackupFileName("sub%5cadgod-backup-android-20261227-150405.json"))
-        assertNull(WebDavPaths.decodeAndParseBackupFileName("adgod-backup-ios-20261227-150405.json"))
+        assertNull(WebDavPaths.decodeAndParseBackupFileName("adgod-backup-linux-20261227-150405.json"))
         assertNull(WebDavPaths.decodeAndParseBackupFileName("notes.txt"))
 
         assertEquals(

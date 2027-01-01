@@ -188,6 +188,8 @@ class WebDavNetTests {
         // Pre-seed other platforms' backups and 2 older Android backups
         files["/AdGod/nested/adgod-backup-desktop-20261220-010101.json"] = """{"schemaVersion":1,"sourceApp":"desktop"}""".toByteArray()
         files["/AdGod/nested/adgod-backup-home-20261220-020202.adgod.enc.json"] = """{"format":"adgod-encrypted-backup"}""".toByteArray()
+        files["/AdGod/nested/adgod-backup-macos-20261220-030303.json"] = """{"schemaVersion":1,"sourceApp":"macos"}""".toByteArray()
+        files["/AdGod/nested/adgod-backup-ios-20261220-040404.adgod.enc.json"] = """{"format":"adgod-encrypted-backup"}""".toByteArray()
         files["/AdGod/nested/adgod-backup-android-20261221-010101.json"] = """{"schemaVersion":1,"sourceApp":"android"}""".toByteArray()
         files["/AdGod/nested/adgod-backup-android-20261222-010101.json"] = """{"schemaVersion":1,"sourceApp":"android"}""".toByteArray()
 
@@ -292,6 +294,8 @@ class WebDavNetTests {
             assertEquals(listOf("/AdGod/", "/AdGod/nested/"), mkcolLog.take(2))
             assertEquals(listOf("adgod-backup-android-20261221-010101.json"), up1.prunedFiles)
             assertTrue(files.containsKey("/AdGod/nested/adgod-backup-desktop-20261220-010101.json"))
+            assertTrue(files.containsKey("/AdGod/nested/adgod-backup-macos-20261220-030303.json"))
+            assertTrue(files.containsKey("/AdGod/nested/adgod-backup-ios-20261220-040404.adgod.enc.json"))
             assertTrue(files.containsKey("/AdGod/nested/adgod-backup-home-20261220-020202.adgod.enc.json"))
 
             // Upload #2 (encrypted): prunes 20261222 android backup, keeps 20261227-100000 & 20261227-110000 + ALL desktop/home
@@ -307,11 +311,13 @@ class WebDavNetTests {
             assertTrue(up2.encrypted)
             assertEquals(listOf("adgod-backup-android-20261222-010101.json"), up2.prunedFiles)
 
-            // List returns 4 remaining backups (2 android + 1 desktop + 1 home)
+            // List returns 6 remaining backups (2 android + 1 desktop + 1 macos + 1 ios + 1 home)
             val listed = client.listBackups(baseSettings).getOrThrow()
-            assertEquals(4, listed.size)
+            assertEquals(6, listed.size)
             assertEquals(2, listed.count { it.sourceApp == "android" })
             assertEquals(1, listed.count { it.sourceApp == "desktop" })
+            assertEquals(1, listed.count { it.sourceApp == "macos" })
+            assertEquals(1, listed.count { it.sourceApp == "ios" })
             assertEquals(1, listed.count { it.sourceApp == "home" })
 
             // Download & decrypt encrypted backup
@@ -321,7 +327,7 @@ class WebDavNetTests {
 
             // Delete manual backup
             assertTrue(client.deleteBackup(baseSettings, up1.fileName).isSuccess)
-            assertEquals(3, client.listBackups(baseSettings).getOrThrow().size)
+            assertEquals(5, client.listBackups(baseSettings).getOrThrow().size)
         } finally {
             running.set(false)
             server.close()

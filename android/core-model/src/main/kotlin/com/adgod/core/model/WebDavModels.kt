@@ -56,9 +56,9 @@ data class WebDavRemoteBackup(
 )
 
 object WebDavPaths {
-    val ALLOWED_SOURCE_APPS = setOf("desktop", "android", "home")
+    val ALLOWED_SOURCE_APPS = setOf("desktop", "macos", "android", "ios", "home")
     val BACKUP_FILE_REGEX = Regex(
-        "^adgod-backup-(desktop|android|home)-([0-9]{8}-[0-9]{6})(\\.adgod\\.enc)?\\.json$"
+        "^adgod-backup-(desktop|macos|android|ios|home)-([0-9]{8}-[0-9]{6})(\\.adgod\\.enc)?\\.json$"
     )
     private val UTC_STAMP_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)

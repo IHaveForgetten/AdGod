@@ -19,7 +19,9 @@ use crate::proxy::ca::CertStatus;
 use crate::proxy::outbound::{
     active_internal_proxy_url, detect_running_local_proxy, test_upstream_uri, OutboundTarget,
 };
-use crate::proxy::windivert::{extract_windivert_zip_to, WinDivertStatus, WINDIVERT_RELEASE_ZIP_URL};
+use crate::proxy::windivert::WinDivertStatus;
+#[cfg(target_os = "windows")]
+use crate::proxy::windivert::{extract_windivert_zip_to, WINDIVERT_RELEASE_ZIP_URL};
 use crate::state::AppState;
 use crate::system::{webdav, webdav_sync, win_cert, win_dns, win_proxy, win_window};
 use crate::telemetry::log_bus::FilterLogEvent;
@@ -34,6 +36,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSnapshot {
+    pub platform: String,
     pub settings: AppSettings,
     pub cert_status: CertStatus,
     pub active_system_proxy: Option<String>,
@@ -70,7 +73,15 @@ pub fn get_dashboard_state(state: State<'_, AppState>) -> DashboardSnapshot {
         .collect();
     let chained_upstream =
         crate::proxy::outbound::resolve_active_target(&settings).map(|t| t.label);
+    let platform = if cfg!(target_os = "macos") {
+        "macos".to_string()
+    } else if cfg!(target_os = "windows") {
+        "windows".to_string()
+    } else {
+        std::env::consts::OS.to_string()
+    };
     DashboardSnapshot {
+        platform,
         cert_status: state.ca.status(),
         active_system_proxy: win_proxy::get_active_proxy_server(),
         chained_upstream,
@@ -104,6 +115,13 @@ pub async fn apply_capture_mode_for_settings(st: &AppState, saved: &AppSettings)
 
     match saved.network.capture_mode {
         CaptureMode::WinDivert => {
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = st;
+                return Err("WinDivert 增强接管仅支持 Windows 平台，请在网络设置中切换为系统代理模式。".into());
+            }
+            #[cfg(target_os = "windows")]
+            {
             // Release Windows system proxy before enabling WinDivert kernel reflection
             let data_dir = st.data_dir.clone();
             let _ = tokio::task::spawn_blocking(move || win_proxy::restore_system_proxy(&data_dir))
@@ -150,6 +168,7 @@ pub async fn apply_capture_mode_for_settings(st: &AppState, saved: &AppSettings)
                 return Err(err);
             }
             Ok(())
+            }
         }
         CaptureMode::SystemProxy => {
             st.windivert.stop();
@@ -899,6 +918,13 @@ pub async fn configure_autostart(
 pub async fn download_windivert_driver(
     state: State<'_, AppState>,
 ) -> Result<WinDivertStatus, String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = state;
+        return Err("WinDivert 增强驱动仅支持 Windows 平台".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
     let cfg = state.snapshot_settings();
     let proxy_url = active_internal_proxy_url(&cfg);
     let mut bytes_opt: Option<Vec<u8>> = None;
@@ -939,6 +965,7 @@ pub async fn download_windivert_driver(
         .await
         .map_err(|e| format!("解压任务失败: {e}"))??;
     Ok(state.windivert.status(&state.data_dir))
+    }
 }
 
 #[tauri::command]
@@ -1241,7 +1268,18 @@ pub fn open_local_path(path: String, select_file: bool) -> Result<(), String> {
             .map_err(|e| format!("无法打开资源管理器：{e}"))?;
         return Ok(());
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        if select_file {
+            cmd.arg("-R");
+        }
+        cmd.arg(&path);
+        cmd.spawn()
+            .map_err(|e| format!("无法打开 Finder：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = select_file;
         Err("当前系统暂不支持直接打开路径".into())

@@ -9,7 +9,7 @@
 
 ## 本端红线与构建提醒
 1. **品牌与视觉**：严格使用 `AdGod` / `AdGod Home`（`A`、`G` 大写），主色 `#67B279`。
-2. **版本号冻结**：当前为 `1.0.1`；未经用户明确要求，严禁修改 `home/Cargo.toml` 中的版本号。
+2. **版本号**：本次已获用户明确指令升级至 `1.0.2`（`home/Cargo.toml`、`home/openwrt/Makefile`、`home/docker/docker-compose.yml`、`home/README.md`、`home/docker/README.md`、`home/openwrt/README.md` 同步升级）。
 3. **环境红线**：宿主机为 Windows PowerShell 5.1（严禁 `&&` / `||`）；严禁修改系统代理（`127.0.0.1:7890` / FlClash）；严禁触碰 `e:\WorkSpace\RustGuard`；严禁执行 `git checkout` / `git reset` / `git clean`。
 4. **构建与测试提示**：
    - Web 前端打包使用 `python home/web/build.py`（底层复用 `e:\WorkSpace\AdGod\node_modules\@esbuild\win32-x64\esbuild.exe`）。
@@ -27,6 +27,30 @@
 ## 任务队列
 
 <!-- 主对话在此行下方顶部追加新任务卡 -->
+
+## [T-20270101-05] Home 端升级至 `1.0.2` 并扩展 WebDAV 五端 `sourceApp` 与一键导入 `macos`/`ios` 适配
+- **状态**：VERIFIED（2027-01-01 总控验收通过：27 lib + 3 E2E + OpenWrt `--no-default-features --locked` + `6/6` `1.0.2` 冒烟全绿、`adgod-home.exe` `19,513,856 B`）
+- **优先级**：P1
+- **前置依赖**：无（契约已更新至 `PROTOCOL.md` v1.0.2，与 Desktop / Android / iOS 并行）
+- **目标与背景**：用户明确要求全端升级版本号为 **`1.0.2`** 并新增 macOS 与 iOS 端。需将 `AdGod Home` 全量升级至 `1.0.2`，扩展 WebDAV 列表/保留策略兼容 `macos` / `ios` 来源备份，并让「一键导入到 AdGod 客户端」兼容 `macos` / `ios` 目标提示与二维码说明。
+- **明确改动范围**（仅限 `home/` 与 `docs/sync/reports/home.md`；零新增外部 crate，离线 `--offline` 编译）：
+  1. **版本号升级至 `1.0.2`**：
+     - `home/Cargo.toml`：`version = "1.0.2"`（同步刷新 `home/Cargo.lock` 中 `adgod-home` 包版本）；
+     - `home/openwrt/Makefile`：`PKG_VERSION:=1.0.2`（保持 Unix LF 与 TAB）；
+     - `home/docker/docker-compose.yml`、`home/docker/README.md`、`home/openwrt/README.md`、`home/README.md`：更新镜像/包示例版本号为 `1.0.2`（保持 Unix LF）。
+  2. **五端 WebDAV `sourceApp` 兼容（对齐 `PROTOCOL.md` §10.2）**：
+     - `home/src/storage/webdav.rs`：扩展备份文件名校验正则支持 `desktop|macos|android|ios|home`，保留清理仍严格仅删 `"home"` 旧备份，绝不误删 `desktop`/`macos`/`android`/`ios`；新增单测验证。
+     - `home/web/src/pages/settings.ts` & `home/web/src/i18n.ts`：云端备份列表来源徽章优雅支持 `macos` / `ios`。
+  3. **一键导入 `macos`/`ios` 适配（对齐 `PROTOCOL.md` §6.3）**：
+     - `home/src/web/client_import.rs`：`target` 白名单扩展支持 `"desktop" | "macos" | "android" | "ios"`（如 `macos` 默认建议 `clientId = "macos-mac"`、`ios` 默认建议 `clientId = "ios-iphone"`，与 `android` 一样对 `ios` 校验局域网非回环地址提示）；新增单测验证。
+     - `home/web/src/pages/settings.ts` & `home/web/src/i18n.ts`：一键导入卡片标题/说明同步涵盖 `Desktop (Windows / macOS)` 与 `Mobile (Android / iOS)` 扫码导入。
+  4. **测试与重编**：
+     - 重跑 `python e:\WorkSpace\AdGod\home\web\build.py`（零外部 CDN）；
+     - 运行 `cargo test --offline --manifest-path e:\WorkSpace\AdGod\home\Cargo.toml --lib --release -j 1`、`--test integration_e2e --release -j 1`、`cargo check --offline --no-default-features --release -j 1`、`cargo build --offline --release -j 1`；
+     - 验证实机单二进制 `/api/v1/info` 返回 `version == "1.0.2"`（绕过 `127.0.0.1:7890` 系统代理并清理临时目录/进程）。
+- **跨端契约对齐**：严格遵循 [PROTOCOL.md](../PROTOCOL.md) §1、§6.3、§10.2、§11。
+- **验收标准**：全部单测、E2E、OpenWrt 裁剪与 `1.0.2` 冒烟校验全绿，在 `docs/sync/reports/home.md` 顶部写入 `[T-20270101-05]` 回执（含新 `adgod-home.exe` 路径/字节数/SHA-256）并回报总控。
+- **构建与版本要求**：版本升级至 **`1.0.2`**；更新 `home/web/dist/*` 与 `home/target/release/adgod-home.exe`。
 
 ## [T-20270101-02] 完善 Home 端 Docker / OpenWrt 一体部署配置（Dockerfile、Compose、Makefile 与 README）
 - **状态**：VERIFIED（2027-01-01 总控验收通过：11/11 文件严格 LF 零 CR、Makefile TAB 保留、版本冻结 `1.0.1`）

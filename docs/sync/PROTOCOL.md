@@ -8,9 +8,10 @@
 
 | 对话 / 端 | 独占可写目录 / 文件 | 共享只读参考（严禁修改） |
 | :--- | :--- | :--- |
-| **总控主对话（Master Coordinator）** | `AGENTS.md`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/{desktop,android,home}.md` | 全仓库业务代码（`src/`、`src-tauri/`、`extension/`、`android/`、`home/`）、`docs/sync/reports/*.md`、`docs/sync/STATUS.md`、`docs/sync/MESSAGES.md` |
-| **Desktop & Extension** | `src/`、`src-tauri/`、`extension/`、根目录配置（`package.json`、`README.md`）、`docs/sync/reports/desktop.md` | `AGENTS.md`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/desktop.md` |
+| **总控主对话（Master Coordinator）** | `AGENTS.md`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/{desktop,android,ios,home}.md` | 全仓库业务代码（`src/`、`src-tauri/`、`extension/`、`android/`、`ios/`、`home/`）、`docs/sync/reports/*.md`、`docs/sync/STATUS.md`、`docs/sync/MESSAGES.md` |
+| **Desktop (Windows & macOS) & Extension** | `src/`、`src-tauri/`、`extension/`、根目录配置（`package.json`、`README.md`）、`docs/sync/reports/desktop.md` | `AGENTS.md`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/desktop.md` |
 | **Android**（AdGod for Android） | `android/`、`docs/sync/reports/android.md` | `AGENTS.md`、`src-tauri/assets/*`、`src-tauri/src/engine/company_db.rs`、`src/i18n/*`、`src-tauri/src/telemetry/sqlite.rs`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/android.md` |
+| **iOS**（AdGod for iOS） | `ios/`、`docs/sync/reports/ios.md` | `AGENTS.md`、`src-tauri/assets/*`、`src-tauri/icons/*`、`src-tauri/src/engine/company_db.rs`、`src/i18n/*`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/ios.md` |
 | **Home**（AdGod Home — NAS / Docker / OpenWrt） | `home/`、`docs/sync/reports/home.md` | `AGENTS.md`、`src-tauri/assets/*`、`src-tauri/src/engine/company_db.rs`、`src-tauri/src/dns/*`、`src-tauri/src/telemetry/sqlite.rs`、`src/styles/*`、`src/i18n/*`、`docs/sync/PROTOCOL.md`、`docs/sync/ROADMAP.md`、`docs/sync/tasks/home.md` |
 
 **并发与 Git 铁律：**
@@ -18,7 +19,7 @@
 2. 并发开发期间，严禁执行 `git checkout`、`git reset`、`git clean` 等可能覆盖其他对话工作的操作。
 3. 严禁写入或删除 `e:\WorkSpace\RustGuard`（占位空目录）。
 4. 宿主机 Windows 系统代理（`127.0.0.1:7890` / FlClash）不得被自动化脚本或测试修改。
-5. 除非用户明确要求，**不要擅自修改任何版本号**（当前全端版本均为 `1.0.1`）。
+5. 除非用户明确要求，**不要擅自修改任何版本号**（当前全端统一版本为 `1.0.2`，Android `versionCode = 10002`，iOS `CURRENT_PROJECT_VERSION = 10002`）。
 6. 宿主机环境约束：Windows PowerShell 5.1（严禁使用 `&&` / `||`）；前端打包统一复用 `e:\WorkSpace\AdGod\node_modules\@esbuild\win32-x64\esbuild.exe` + Python（规避 `node.exe` / `npm.cmd` 权限问题）；桌面端 Rust 测试使用 `cargo test --lib --release`（避开当前 `rustc 1.100.0` debuginfo 堆异常）；Android 端保留 `android/gradle.properties` 中规避 ZHAOXIN CPU C2 JIT 崩溃的配置。
 
 ---
@@ -27,13 +28,14 @@
 
 - **主品牌名**：`AdGod`（`A`、`G` 必须大写；严禁在客户端 UI/图标文字中残留 `AdGuard` 品牌名）
 - **各端产品名**：
-  - 桌面端：`AdGod`（Windows 11，Tauri v2 + Rust + React 19）
+  - 桌面端：`AdGod` / `AdGod for macOS`（Windows 11 & macOS 12+，Tauri v2 + Rust + React 19）
   - 浏览器扩展：`AdGod AdBlocker`（Chrome / Edge / Firefox MV3）
   - 安卓端：`AdGod for Android`
+  - iOS 端：`AdGod for iOS`（iOS 16+，Swift + SwiftUI + Safari 内容拦截 + NetworkExtension）
   - 服务端 / 路由器：`AdGod Home`
-- **统一品牌图标规范（三端一致）**：
+- **统一品牌图标规范（全端一致）**：
   - **形态**：柔和圆顶盾牌（上宽下收、顶部微拱、底部平滑收尖，参考 `src-tauri/icons/128x128.png`、`home/web/src/icons.ts` 及官网 AdGuard 盾牌比例），**绿底白勾**（渐变 `#67B279` → `#589968` 填充盾牌 + 居中圆角粗白色对勾 `#FFFFFF`）；**严禁反色**（禁止白盾牌 + 绿对勾铺满绿底）。
-  - **Android 图标**：直接复用桌面端高清图标原图（只读读取 `src-tauri/icons/icon.png` / 最高清 PNG）：Adaptive Icon 采用纯白背景（`#FFFFFF`）+ 桌面端原图 PNG 居中置入安全区作为前景（同时生成多密度 `mipmap-*/ic_launcher*.png` 兼容层），应用内 `AdGodBrandLogo` 直接渲染透明底桌面端原图 `drawable-nodpi/ic_adgod_logo.png`（不再手绘矢量盾牌）；仅保留单色透明矢量 `ic_shield_tile.xml` 供 Android 通知栏小图标与快捷磁贴使用。
+  - **Android / iOS / macOS 图标**：统一直接复用桌面端高清图标原图（只读读取 `src-tauri/icons/icon.png`）：macOS 生成标准 `src-tauri/icons/icon.icns`；Android Adaptive Icon 与 iOS `AppIcon.appiconset`（1024×1024 纯白不透明底 `#FFFFFF`，无 Alpha 通道满足 App Store 规范）均基于桌面原图居中重采样，应用内 Logo 直接使用透明原图。
 - **视觉 Token（对齐 Desktop v8.0 / Home / AdGuard for Android v4.x）**：
   - 主强调色：`#67B279`（深色端/按压态 `#589968`）
   - 画布与表面：
@@ -70,7 +72,7 @@
 {
   "schemaVersion": 1,
   "exportedAt": "2026-12-26T12:00:00Z",
-  "sourceApp": "desktop | extension | android | home",
+  "sourceApp": "desktop | macos | extension | android | ios | home",
   "subscriptions": [
     {
       "id": "adguard-base",
@@ -119,12 +121,14 @@
     "blockWebrtc": true
   },
   "desktop": {},
+  "macos": {},
   "android": {},
+  "ios": {},
   "home": {}
 }
 ```
 
-> **可扩展性约定**：各端可在根对象下挂载可选扩展节（`desktop`、`android`、`home`），其他端导入时忽略未知扩展字段即可，确保向后兼容。
+> **可扩展性约定**：各端可在根对象下挂载可选扩展节（`desktop`、`macos`、`android`、`ios`、`home`），其他端导入时忽略未知扩展字段即可，确保向后兼容。
 
 ---
 
@@ -185,14 +189,14 @@
 #### 1) 深度链接 URI 规范（`adgod://home`）
 格式：
 ```text
-adgod://home?v=1&host=<host>&api=<apiBaseUrl>&proto=<doh|dot|doq|udp>&doh=<dohUrl>&dot=<dotUrl>&doq=<doqUrl>&udp=<host:port>&cid=<clientId>&name=<serverName>&insecure=<0|1>&token=<apiToken>&sync=<0|1>&target=<desktop|android>
+adgod://home?v=1&host=<host>&api=<apiBaseUrl>&proto=<doh|dot|doq|udp>&doh=<dohUrl>&dot=<dotUrl>&doq=<doqUrl>&udp=<host:port>&cid=<clientId>&name=<serverName>&insecure=<0|1>&token=<apiToken>&sync=<0|1>&target=<desktop|macos|android|ios>
 ```
 
 参数说明：
 - `v`：协议版本，当前固定 `1`（缺省按 `1`；若 `> 1` 提示升级客户端）。
 - `host`：局域网主机 IP 或域名（优先使用局域网 IPv4 或 `tls.serverName`，禁止给 Android 默认下发 `127.0.0.1`）。若省略则由客户端从 `api` / `doh` / `dot` / `doq` 提取。
 - `api`：`AdGod Home` 控制台/API 基地址（如 `http://192.168.1.7:3000` 或 `https://192.168.1.7:8443`，不含末尾 `/` 与 `/api/v1/info`）。至少需提供 `api`、`host` 或任一 DNS 端点之一。
-- `proto`：推荐默认协议，枚举 `doh | dot | doq | udp`。**兼容降级约定**：`AdGod` Desktop 当前支持 `doh` / `dot` / `udp`（暂不支持 `doq`），若收到 `proto=doq` 须在确认弹窗中自动回退到可用顺序 `doh -> dot -> udp` 并提示用户；`AdGod for Android` 原生支持全部 4 种。
+- `proto`：推荐默认协议，枚举 `doh | dot | doq | udp`。**兼容降级约定**：`AdGod` Desktop（Windows / macOS）与 `AdGod for iOS` 当前默认支持 `doh` / `dot` / `udp`（暂不支持原生 `doq`），若收到 `proto=doq` 须在确认弹窗中自动回退到可用顺序 `doh -> dot -> udp` 并提示用户；`AdGod for Android` 原生支持全部 4 种。
 - `doh`：DoH 基地址（**不含** `clientId` 路径后缀，如 `https://192.168.1.7:8443/dns-query` 或 `http://192.168.1.7:3000/dns-query`）。客户端生效时若 `cid` 非空且路径以 `/dns-query` 结尾，自动拼接 `/<urlEncode(cid)>`（避免重复拼接）。
 - `dot`：`tls://<host>:<dotPort>`。
 - `doq`：`quic://<host>:<doqPort>`。
@@ -202,7 +206,7 @@ adgod://home?v=1&host=<host>&api=<apiBaseUrl>&proto=<doh|dot|doq|udp>&doh=<dohUr
 - `insecure`：`1` / `true` 表示允许局域网自签 TLS 证书（默认 `0`）。
 - `token`（可选）：API Token，仅当用户显式勾选时下发，默认省略；勾选时由 Home 签发 `readOnly: true` 的只读 Token。
 - `sync`（可选）：`1` / `true` 表示在客户端确认弹窗中默认勾选「同时从 `GET <api>/api/v1/config/export` 拉取并合并过滤规则（Schema v1）」（默认 `0`）。
-- `target`（可选提示）：`desktop | android`，仅用于提示，不限制另一端导入同一链接。
+- `target`（可选提示）：`desktop | macos | android | ios`，仅用于提示，不限制其他端导入同一链接。
 
 #### 2) 离线单文件接入配置包（`.adgod-home.json`）
 JSON 根结构（`camelCase`）：
@@ -324,10 +328,10 @@ JSON 根结构（`camelCase`）：
 - **命名规范（UTC 时间戳）**：
   - 明文备份：`adgod-backup-<sourceApp>-<YYYYMMDD-HHMMSS>.json`
   - 加密备份：`adgod-backup-<sourceApp>-<YYYYMMDD-HHMMSS>.adgod.enc.json`
-  - 其中 `<sourceApp>` 枚举为 `desktop | android | home`。
+  - 其中 `<sourceApp>` 枚举为 `desktop | macos | android | ios | home`（Windows 桌面端固定 `desktop`，macOS 桌面端固定 `macos`，iOS 端固定 `ios`，避免同平台以外的快照误清）。
 - **列表解析（`PROPFIND` `Depth: 1`）**：
   - 必须兼容任意 XML 命名空间前缀（`D:` / `d:` / 无前缀等）与大小写标签（`response`、`href`、`propstat`、`prop`、`resourcetype`、`collection`、`getcontentlength`、`getlastmodified`）。
-  - 跳过集合目录（`collection`）与目录自身 `href`；对 `href` 执行 URL 百分号解码并校验纯文件名（拒绝含 `/`、`\`、`..`）；仅筛选匹配 `^adgod-backup-(desktop|android|home)-[0-9]{8}-[0-9]{6}(?:\.adgod\.enc)?\.json$` 的文件。
+  - 跳过集合目录（`collection`）与目录自身 `href`；对 `href` 执行 URL 百分号解码并校验纯文件名（拒绝含 `/`、`\`、`..`）；仅筛选匹配 `^adgod-backup-(desktop|macos|android|ios|home)-[0-9]{8}-[0-9]{6}(?:\.adgod\.enc)?\.json$` 的文件。
   - 统一条目字段：`{ fileName, sourceApp, encrypted, sizeBytes, lastModified }`，按文件名/时间倒序排列。
 - **保留清理（Retention）**：
   - 若 `maxRemoteBackups > 0`，每次上传成功后仅筛选**与当前端相同 `sourceApp`** 的远程备份，保留最新 `maxRemoteBackups` 份并 `DELETE` 更旧的本端备份（**绝不误删其他端备份**）。
@@ -354,7 +358,7 @@ JSON 根结构（`camelCase`）：
   ```
   - **KDF**：`PBKDF2-HMAC-SHA256`（UTF-8 密码、16 字节随机 `salt`、`200000` 次迭代、32 字节密钥；解密校验 `iterations` ∈ `10_000..=2_000_000`）。
   - **AEAD**：`AES-256-GCM`（12 字节随机 `nonce`、AAD 固定为 `"adgod-backup-v1"` 的 UTF-8 字节、16 字节认证标签紧跟密文末尾后做标准 Base64 编码）。
-  - **零新增下载依赖**：Desktop / Home 使用锁文件已缓存的 `ring = "0.17"`（`ring::pbkdf2` + `ring::aead::AES_256_GCM` + `ring::rand::SystemRandom`）；Android 使用 JDK/Android 标准 `SecretKeyFactory("PBKDF2WithHmacSHA256")` + `Cipher("AES/GCM/NoPadding")`（`GCMParameterSpec(128, nonce)`）。三端加密备份必须二进制级互通。
+  - **零新增下载依赖**：Desktop (Windows/macOS) / Home 使用锁文件已缓存的 `ring = "0.17"`；Android 使用 JDK/Android 标准 `SecretKeyFactory("PBKDF2WithHmacSHA256")` + `Cipher("AES/GCM/NoPadding")`；iOS 使用系统原生 `CommonCrypto`（`CCKeyDerivationPBKDF` + `kCCPRFHmacAlgSHA256`）+ `CryptoKit`（`AES.GCM.seal/open`）。五端加密备份与同步文件必须二进制级互通。
 
 ### 10.4 网络路由、自动定时备份与交互安全
 - **网络路由**：局域网/回环 WebDAV 强制直连（`no_proxy()`）；公网 WebDAV 遵循各端出站代理策略（Desktop 走 `active_internal_proxy_url` 可回退直连；Home 走 `dns.upstream_proxy`；Android 走 `OkHttpClient` + 按需 `InsecureTlsHelper`）。仅当 `allowInsecureTls == true` 时信任局域网自签 TLS 证书（不修改全局 TLS 配置）。
@@ -535,18 +539,18 @@ JSON 根结构（`camelCase`）：
    - 若 `remote != null` 且合并后 `sections` 与 `remote.sections` 规范等价（无实质差异），**跳过远程 `PUT`**（节省带宽与 NAS/OpenWrt 闪存擦写）。
    - 若有差异则 `revision = (remote?.revision ?? 0) + 1`，写入 `updatedAt = now`、`updatedBy = deviceId`、`sourceApp` 并 `PUT`；若本端配置有拉取变更则持久化并立即热重载过滤/DNS 引擎；最后保存本地 `webdav_sync_baseline.json`。
 
-### 11.5 三端能力矩阵与隔离红线
-| 同步分区 | Desktop | Android | Home |
-| :--- | :--- | :--- | :--- |
-| `subscriptions` | 双向读写 | 双向读写 | 原样透传云端（不修改、不生墓碑） |
-| `userRules` | 双向读写 | 双向读写 | 原样透传云端（不修改、不生墓碑） |
-| `allowlist`（含 `inverted`） | 双向读写 | 双向读写 | **只读拉取落地**（`syncScope.allowlist && !inverted` 时写入 `filtering.synced_allowlist` 并编译为 `@@||domain^`，不污染 `user_rules`；上传时原样透传云端 `sections.allowlist`） |
-| `dnsFilters` | 双向读写 | 双向读写 | 双向读写（`filtering.filters`） |
-| `dnsUserRules` | 双向读写 | 双向读写 | 双向读写（`filtering.user_rules`） |
-| `dnsUpstreams`（默认关） | 双向读写（本地仅应用 `doh`/`dot`/`udp`，云端原样保留 `doq`） | 双向读写（全协议） | 双向读写（`dns.upstream_dns`） |
-| `stealth` | 双向读写 | 双向读写 | 原样透传云端（不修改、不生墓碑） |
+### 11.5 全端能力矩阵与隔离红线
+| 同步分区 | Desktop (Win / macOS) | Android | iOS | Home |
+| :--- | :--- | :--- | :--- | :--- |
+| `subscriptions` | 双向读写 | 双向读写 | 双向读写（并触发 Safari 规则重编） | 原样透传云端（不修改、不生墓碑） |
+| `userRules` | 双向读写 | 双向读写 | 双向读写（并触发 Safari 规则重编） | 原样透传云端（不修改、不生墓碑） |
+| `allowlist`（含 `inverted`） | 双向读写 | 双向读写 | 双向读写 | **只读拉取落地**（`syncScope.allowlist && !inverted` 时写入 `filtering.synced_allowlist` 并编译为 `@@||domain^`，不污染 `user_rules`；上传时原样透传云端 `sections.allowlist`） |
+| `dnsFilters` | 双向读写 | 双向读写 | 双向读写（同步至 App Group 供 Tunnel 生效） | 双向读写（`filtering.filters`） |
+| `dnsUserRules` | 双向读写 | 双向读写 | 双向读写（同步至 App Group 供 Tunnel 生效） | 双向读写（`filtering.user_rules`） |
+| `dnsUpstreams`（默认关） | 双向读写（本地仅应用 `doh`/`dot`/`udp`，云端原样保留 `doq`） | 双向读写（全协议） | 双向读写（本地仅应用 `doh`/`dot`/`udp`，云端原样保留 `doq`） | 双向读写（`dns.upstream_dns`） |
+| `stealth` | 双向读写 | 双向读写 | 双向读写 | 原样透传云端（不修改、不生墓碑） |
 
-- **隔离红线**：严禁同步或覆盖 `webdav`（含凭据与 `sync*` 配置）、代理/WinDivert/VPN/监听端口、Android 应用级防火墙策略、Root CA、Home 的 `auth`/`tls`/`http`/`initialized`/`clients`/`rewrites`/`blocked_services`。
+- **隔离红线**：严禁同步或覆盖 `webdav`（含凭据与 `sync*` 配置）、代理/WinDivert/macOS 系统代理与 LaunchAgent/Android VPN/iOS App Group 隧道配置与系统 DNS Profile、Android 应用级防火墙策略、Root CA / Keychain 证书、Home 的 `auth`/`tls`/`http`/`initialized`/`clients`/`rewrites`/`blocked_services`。
 
 ### 11.6 乐观并发、后台调度与各端接口
 - **乐观并发（`ETag` / `If-Match`）**：`GET` 同步文件时记录响应 `ETag`；`PUT` 时若远端原本存在且具备 `ETag`，附带 `If-Match: <etag>`；若收到 `412 Precondition Failed`，自动重新 `GET` → 重新合并 → 重试 `PUT`（最多重试 1 次）；若服务端不支持条件头返回 `501`，降级无条件 `PUT` 一次。单次下载上限同 §10（Home 16 MB / Desktop & Android 32 MB）。

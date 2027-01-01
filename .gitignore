@@ -1,7 +1,8 @@
 # ==============================================================================
 # AdGod Monorepo .gitignore
-# Covers: Desktop (Tauri v2 / Rust / React 19), Browser Extension (MV3),
-#         AdGod for Android (Gradle / Kotlin), AdGod Home (Rust / Web / NAS)
+# Covers: Desktop (Tauri v2 / Rust / React 19 — Windows & macOS),
+#         Browser Extension (MV3), AdGod for Android (Gradle / Kotlin),
+#         AdGod for iOS (Xcode / SwiftPM), AdGod Home (Rust / Web / NAS)
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
@@ -80,6 +81,21 @@ android/local.properties
 hs_err_pid*.log
 replay_pid*.log
 *.hprof
+
+# ------------------------------------------------------------------------------
+# Apple / macOS / iOS (Xcode / SwiftPM)
+# ------------------------------------------------------------------------------
+ios/.build/
+ios/AdGodCore/.build/
+ios/DerivedData/
+ios/build/
+ios/*.xcodeproj/
+ios/*.xcworkspace/
+*.xcarchive
+*.ipa
+*.dmg
+*.app/
+xcuserdata/
 
 # ------------------------------------------------------------------------------
 # Python / Temporary Files / Logs

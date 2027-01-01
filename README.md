@@ -1,6 +1,17 @@
 # AdGod
 
-参考 **AdGuard for Windows v8.0** 界面与功能设计的系统级广告拦截与隐私防护套件，包含 **Windows 桌面客户端**（Tauri v2 + Rust + React 19 / TypeScript）以及配套的 **Chrome / Edge / Firefox Manifest V3 浏览器扩展**。
+参考 **AdGuard for Windows v8.0** 界面与功能设计的全平台系统级广告拦截与隐私防护套件（当前版本 **`1.0.2`**）。
+
+## 支持平台（v1.0.2）
+
+| 平台 | 技术栈 | 说明 |
+| :--- | :--- | :--- |
+| **AdGod for Windows** | Tauri v2 + Rust + React 19 | 系统代理 / WinDivert 增强接管、HTTPS MITM、加密 DNS、WebDAV 备份与双向同步 |
+| **AdGod for macOS** | Tauri v2 + Rust + React 19 | 原生 `networksetup` 系统代理与 DNS、LaunchAgent 自启、Keychain 根证书、`adgod://home` 深链、毛玻璃窗口 |
+| **浏览器扩展（Chrome / Edge / Firefox）** | Manifest V3 + React + esbuild | 支持与桌面端一体联动或独立运行、元素选择器与主动 DOM 防护 |
+| **AdGod for Android** | Kotlin + Jetpack Compose + VpnService | 本机 VPN DNS/HTTP 过滤、WebDAV 备份与双向同步 |
+| **AdGod for iOS** | Swift + SwiftUI + NetworkExtension | DNS Proxy / Safari 内容拦截与五端 WebDAV 兼容 |
+| **AdGod Home** | Rust + Web UI（Docker / OpenWrt / Linux） | 局域网 DNS/DoH/DoT/DoQ 广告拦截服务器与一键导入 |
 
 ---
 

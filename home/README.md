@@ -1,4 +1,4 @@
-# AdGod Home 部署速查指南（v1.0.1）
+# AdGod Home 部署速查指南（v1.0.2）
 
 **AdGod Home** 是 AdGod 生态的 **NAS / Docker / OpenWrt 局域网 DNS 广告拦截与隐私保护服务端**（Rust 静态单二进制 + 内嵌零 CDN Web 管理控制台），与 **AdGod** 桌面端、**AdGod for Android** 共享统计口径、规则语法、配置 Schema v1、一键深链导入与 WebDAV 备份/双向智能同步。
 
@@ -42,7 +42,7 @@ sh /opt/adgod-home/openwrt/scripts/setup-dnsmasq.sh --mode restore
 低性能或小闪存路由器无需本地编译 Rust，直接导入预编译镜像包（如 `docker-image-linux-amd64.tar.gz` 或 `docker-image-linux-arm64.tar.gz`）：
 
 ```sh
-# 1. 导入预编译镜像（自动加载为 adgod/adgod-home:1.0.1）
+# 1. 导入预编译镜像（自动加载为 adgod/adgod-home:1.0.2）
 docker load -i docker-image-linux-amd64.tar.gz
 
 # 2. 跳过构建直接启动
@@ -82,7 +82,7 @@ make package/adgod-home/compile V=s
 3. 安装与 `procd` 服务管理：
 
 ```sh
-opkg install adgod-home_1.0.1-1_*.ipk
+opkg install adgod-home_1.0.2-1_*.ipk
 /etc/init.d/adgod-home enable
 /etc/init.d/adgod-home start
 /etc/init.d/adgod-home status

@@ -18,6 +18,9 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 use url::Url;
 
+#[cfg(target_os = "macos")]
+pub const BACKUP_SOURCE_APP: &str = "macos";
+#[cfg(not(target_os = "macos"))]
 pub const BACKUP_SOURCE_APP: &str = "desktop";
 pub const ENCRYPTED_FORMAT: &str = "adgod-encrypted-backup";
 pub const ENCRYPTED_VERSION: u32 = 1;
@@ -37,7 +40,7 @@ pub const ERR_PASSWORD_REQUIRED_PREFIX: &str = "ENCRYPTED_PASSWORD_REQUIRED:";
 
 static BACKUP_FILE_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"^adgod-backup-(desktop|android|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$",
+        r"^adgod-backup-(desktop|macos|android|ios|home)-([0-9]{8}-[0-9]{6})(\.adgod\.enc)?\.json$",
     )
     .expect("valid backup filename regex")
 });
@@ -1689,6 +1692,61 @@ mod tests {
 
         let prune_zero = select_backups_to_prune(&entries, "desktop", 0, "adgod-backup-desktop-20261227-150000.json");
         assert!(prune_zero.is_empty());
+    }
+
+    #[test]
+    fn five_platform_backup_regex_and_cross_end_retention_isolation() {
+        let cases = [
+            ("adgod-backup-desktop-20270101-100000.json", "desktop", "20270101-100000", false),
+            ("adgod-backup-macos-20270101-100500.adgod.enc.json", "macos", "20270101-100500", true),
+            ("adgod-backup-android-20270101-101000.json", "android", "20270101-101000", false),
+            ("adgod-backup-ios-20270101-101500.adgod.enc.json", "ios", "20270101-101500", true),
+            ("adgod-backup-home-20270101-102000.json", "home", "20270101-102000", false),
+        ];
+        for (name, expected_app, expected_ts, expected_enc) in cases {
+            let (app, ts, enc) = parse_backup_file_meta(name).expect("valid 5-platform backup name");
+            assert_eq!(app, expected_app);
+            assert_eq!(ts, expected_ts);
+            assert_eq!(enc, expected_enc);
+        }
+        assert!(parse_backup_file_meta("adgod-backup-linux-20270101-102000.json").is_err());
+        assert!(parse_backup_file_meta("../adgod-backup-macos-20270101-102000.json").is_err());
+        assert!(parse_backup_file_meta("adgod-backup-ios-20270101-102000.enc.json").is_err());
+
+        let xml = r#"<d:multistatus xmlns:d="DAV:">
+          <d:response>
+            <d:href>/dav/adgod-backup-macos-20270101-120000.adgod.enc.json</d:href>
+            <d:propstat><d:prop><d:getcontentlength>2048</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+          </d:response>
+          <d:response>
+            <d:href>/dav/adgod-backup-ios-20270101-110000.json</d:href>
+            <d:propstat><d:prop><d:getcontentlength>1024</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+          </d:response>
+        </d:multistatus>"#;
+        let parsed = parse_propfind_backups(xml, "/dav/");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].source_app, "macos");
+        assert!(parsed[0].encrypted);
+        assert_eq!(parsed[1].source_app, "ios");
+        assert!(!parsed[1].encrypted);
+
+        // Pruning `macos` must NOT delete `desktop`, `android`, `ios`, or `home` backups.
+        let entries = vec![
+            WebDavBackupEntry { file_name: "adgod-backup-desktop-20270101-010000.json".into(), source_app: "desktop".into(), encrypted: false, size_bytes: 1, last_modified: None },
+            WebDavBackupEntry { file_name: "adgod-backup-android-20270101-020000.json".into(), source_app: "android".into(), encrypted: false, size_bytes: 1, last_modified: None },
+            WebDavBackupEntry { file_name: "adgod-backup-ios-20270101-030000.json".into(), source_app: "ios".into(), encrypted: false, size_bytes: 1, last_modified: None },
+            WebDavBackupEntry { file_name: "adgod-backup-home-20270101-040000.json".into(), source_app: "home".into(), encrypted: false, size_bytes: 1, last_modified: None },
+            WebDavBackupEntry { file_name: "adgod-backup-macos-20270101-050000.json".into(), source_app: "macos".into(), encrypted: false, size_bytes: 1, last_modified: None },
+            WebDavBackupEntry { file_name: "adgod-backup-macos-20270101-060000.json".into(), source_app: "macos".into(), encrypted: false, size_bytes: 1, last_modified: None },
+        ];
+        assert_eq!(
+            select_backups_to_prune(&entries, "macos", 1, "adgod-backup-macos-20270101-060000.json"),
+            vec!["adgod-backup-macos-20270101-050000.json"]
+        );
+        assert_eq!(
+            select_backups_to_prune(&entries, "desktop", 1, "adgod-backup-desktop-20270101-010000.json"),
+            Vec::<String>::new()
+        );
     }
 
     #[tokio::test]

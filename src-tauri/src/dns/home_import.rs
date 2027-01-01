@@ -1020,7 +1020,7 @@ pub fn export_portable_config_v1(settings: &AppSettings) -> PortableConfigV1 {
     PortableConfigV1 {
         schema_version: 1,
         exported_at: Some(Utc::now().to_rfc3339()),
-        source_app: Some("desktop".to_string()),
+        source_app: Some(crate::system::webdav::BACKUP_SOURCE_APP.to_string()),
         subscriptions: settings
             .ad_blocker
             .subscriptions
@@ -1123,7 +1123,7 @@ pub fn apply_desktop_extension_v1(settings: &mut AppSettings, cfg: &PortableConf
     if !cfg
         .source_app
         .as_deref()
-        .map(|s| s.eq_ignore_ascii_case("desktop"))
+        .map(|s| s.eq_ignore_ascii_case("desktop") || s.eq_ignore_ascii_case("macos"))
         .unwrap_or(false)
     {
         return false;
