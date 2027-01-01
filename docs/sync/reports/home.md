@@ -6,6 +6,29 @@
 
 ---
 
+## [2027-01-01 10:33] Task ID: T-20270101-02 | 状态: DONE
+
+- **版本**：`1.0.1`（严格冻结，未修改 `home/Cargo.toml` 版本号；未改动任何 Rust/TS 业务源码，未重编二进制）
+- **任务目标**：完善 `home/` 下 Docker / OpenWrt 一体部署配置（锁定 `Cargo.lock` + `--locked`、新增 `.dockerignore`、启用 Compose 本地构建、修正 OpenWrt `Makefile` 仓库 URL、更新 `home/README.md` 中文速查指南，并校验全量部署脚本严格 Unix LF）。
+
+### 改动文件清单（仅限 `home/` 部署配置与本回执）
+- 修改 `home/docker/Dockerfile`（`1,663 B`，`CR=0`）：`COPY Cargo.toml Cargo.lock build.rs ./`；两个 `cargo build` 分支均追加 `--locked`；保留三阶段 `alpine:3.21` + `rust:alpine` 静态 musl `amd64`/`arm64` 构建流程。
+- 新建 `home/.dockerignore`（`62 B`，`CR=0`）：排除 `target/`、`data/`、`docker/conf/`、`docker/work/`、`*.db*`、`*.log`、`web/dist/`。
+- 修改 `home/docker/docker-compose.yml`（`1,617 B`，`CR=0`）：镜像标签设为 `adgod/adgod-home:1.0.1`（含底部 Bridge 注释示例），取消注释启用 `build: { context: .., dockerfile: docker/Dockerfile }`，并补充 `docker load -i` 后 `docker compose up -d --no-build` 提示。
+- 修改 `home/openwrt/Makefile`（`2,074 B`，`CR=0`）：`URL` 修正为 `https://github.com/IHaveForgetten/AdGod`；`Build/Prepare` 增加复制 `../Cargo.lock`；`Build/Compile` 增加 `--locked`（recipe 行均保留前导 `\t`）。
+- 更新 `home/README.md`（`5,842 B`，`CR=0`）：完善 `AdGod Home` v1.0.1 中文部署速查指南（覆盖 ① OpenWrt Docker 本地构建启动与 `setup-dnsmasq.sh` 串联防 `:53` 冲突；② 预编译镜像 `docker load -i` + `--no-build`；③ 群晖/威联通/飞牛/Unraid NAS Docker Compose；④ OpenWrt 原生 `.ipk` 编译与 `procd` 启停；同步补齐一键导入与 WebDAV 备份/双向智能同步特性说明及 CLI 参数）。
+
+### 校验摘要
+- **Unix LF（零 `\r`）全量检查**：`home/.dockerignore`、`home/README.md`、`home/web/build.py`、`home/docker/{Dockerfile,docker-compose.yml,README.md}`、`home/openwrt/{Makefile,README.md,files/adgod-home.config,files/adgod-home.init,scripts/setup-dnsmasq.sh}` 共 **11/11 文件全部 `CR=0`（`ALL_LF_OK`）**。
+- **`home/openwrt/Makefile` 制表符检查**：`L40` 与 `L47` 均确认前导 `\t`（`tab=True`）。
+- **版本检查**：`home/Cargo.toml` 确认 `version = "1.0.1"`。
+- **构建**：按任务要求无需重编 `adgod-home.exe`（既有 `19,509,248 B` 产物保持有效）。
+
+### 需要主对话裁决或转发给其他端的跨端问题
+- 无阻塞与契约变更；已满足 `adgod-home_1.0.1_openwrt-docker.tar.gz` 打包及 GitHub Actions 多架构构建条件。
+
+---
+
 ## [2027-01-01 00:51] Task ID: T-20261231-09 | 状态: DONE（含验收复核返修）
 
 - **版本**：`1.0.1`（严格冻结，未修改 `home/Cargo.toml` 版本号；零新增外部 crate，`--offline` 全程通过）

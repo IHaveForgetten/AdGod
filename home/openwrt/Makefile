@@ -17,7 +17,7 @@ define Package/adgod-home
   CATEGORY:=Network
   SUBMENU:=Web Servers/Proxies
   TITLE:=AdGod Home — Lightweight DNS ad blocker & privacy server
-  URL:=https://github.com/AdGod/AdGod
+  URL:=https://github.com/IHaveForgetten/AdGod
   DEPENDS:=+ca-bundle
   CONFLICTS:=
 endef
@@ -37,14 +37,14 @@ endef
 # Supports x86_64, aarch64, arm (armv7), mipsel, riscv64 when building with Rust toolchain
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	$(CP) ../Cargo.toml ../build.rs ../src ../assets ../web $(PKG_BUILD_DIR)/
+	$(CP) ../Cargo.toml ../Cargo.lock ../build.rs ../src ../assets ../web $(PKG_BUILD_DIR)/
 	rm -rf $(PKG_BUILD_DIR)/web/dist
 endef
 
 define Build/Compile
 	( cd $(PKG_BUILD_DIR) && \
 	  python3 web/build.py && \
-	  cargo build --profile openwrt --no-default-features \
+	  cargo build --profile openwrt --locked --no-default-features \
 	    --target $(subst aarch64,aarch64-unknown-linux-musl,$(subst x86_64,x86_64-unknown-linux-musl,$(subst arm,armv7-unknown-linux-musleabihf,$(subst riscv64,riscv64gc-unknown-linux-musl,$(ARCH))))) )
 endef
 

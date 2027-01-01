@@ -13,16 +13,16 @@ FROM rust:alpine AS builder
 ARG CARGO_FEATURES=""
 RUN apk add --no-cache musl-dev gcc g++ cmake make perl pkgconfig
 WORKDIR /src
-COPY Cargo.toml build.rs ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY assets ./assets
 COPY src ./src
 COPY --from=frontend /src/web/dist ./web/dist
 
 ENV RUSTFLAGS="-C target-feature=+crt-static"
 RUN if [ -n "$CARGO_FEATURES" ]; then \
-      cargo build --release --no-default-features --features "$CARGO_FEATURES"; \
+      cargo build --release --locked --no-default-features --features "$CARGO_FEATURES"; \
     else \
-      cargo build --release; \
+      cargo build --release --locked; \
     fi
 
 # Stage 3: Minimal runtime image

@@ -33,6 +33,7 @@
 
 | 任务编号 | 归属端 | 标题 | 优先级 | 前置依赖 | 状态 | 备注 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-20270101-02` | **Home** | 完善 Docker / OpenWrt 一体部署配置（Dockerfile、Compose、Makefile、README 与 LF 校验） | `P1` | 无 | `VERIFIED` | 总控验收通过（11/11 文件严格 LF，`adgod-ops-worker` 已接手打 `.tar.gz` 与新增 CI） |
 | `T-20270101-01` | **Desktop & Extension** | 重打含 WebDAV 双向同步的 Windows NSIS 安装包（`AdGod_1.0.1_x64-setup.exe`） | `P1` | `T-20261231-07` | `VERIFIED` | 总控核验通过（`7,136,529 B`，SHA-256 `B5EB2713...`，版本冻结 `1.0.1`） |
 | `T-20261231-07` | **Desktop & Extension** | 新增 WebDAV 双向智能同步（三方基线墓碑合并、可选范围与自动防抖） | `P1` | 无 | `VERIFIED` | 总控抽查验收通过（56/56 单测、`adgod.exe` `28,119,040 B`，版本冻结 `1.0.1`） |
 | `T-20261231-08` | **Android** | 新增 WebDAV 双向智能同步（三方基线墓碑合并、可选范围与自动防抖） | `P1` | 无 | `VERIFIED` | 总控复核返修终验通过（76/76 单测、APK `23,965,170 B`，版本冻结 `1.0.1` / `10001`） |

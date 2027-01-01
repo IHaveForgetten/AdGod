@@ -1,0 +1,390 @@
+name: Build AdGod Home (Docker & OpenWrt)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "AdGod Home version / tag name (e.g. 1.0.1)"
+        required: false
+        default: "1.0.1"
+        type: string
+      upload_to_release:
+        description: "Upload built Linux/Docker/OpenWrt assets to the matching GitHub Release tag"
+        required: false
+        default: false
+        type: boolean
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-home-docker-openwrt-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Resolve tag and version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "release" ]; then
+            TAG_NAME="${RELEASE_TAG}"
+          else
+            TAG_NAME="${INPUT_VERSION:-1.0.1}"
+          fi
+          VER="${TAG_NAME#v}"
+          if [ -z "${VER}" ]; then
+            echo "Resolved version is empty" >&2
+            exit 1
+          fi
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved tag_name=${TAG_NAME}, version=${VER}"
+
+  build-arch:
+    name: Build Linux/Docker (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image via home/docker/Dockerfile (linux/${{ matrix.arch }})
+        uses: docker/build-push-action@v6
+        with:
+          context: home
+          file: home/docker/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: |
+            adgod/adgod-home:${{ needs.prepare.outputs.version }}
+            adgod/adgod-home:latest
+          cache-from: type=gha,scope=adgod-home-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=adgod-home-${{ matrix.arch }}
+
+      - name: Save Docker image tarball and extract static musl binary
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-arch
+
+          IMAGE_ARCHIVE="dist-arch/adgod-home_${VER}_docker-image-linux-${ARCH}.tar.gz"
+          echo "Saving Docker image to ${IMAGE_ARCHIVE}..."
+          docker save "adgod/adgod-home:${VER}" "adgod/adgod-home:latest" | gzip -9 > "${IMAGE_ARCHIVE}"
+          ls -lh "${IMAGE_ARCHIVE}"
+
+          STAGE_ROOT="$(mktemp -d)"
+          TOP="adgod-home-${VER}-linux-${ARCH}"
+          STAGE_DIR="${STAGE_ROOT}/${TOP}"
+          mkdir -p "${STAGE_DIR}/openwrt/files" "${STAGE_DIR}/openwrt/scripts"
+
+          cid="$(docker create --platform "linux/${ARCH}" "adgod/adgod-home:${VER}")"
+          trap 'docker rm -f "${cid}" >/dev/null 2>&1 || true; rm -rf "${STAGE_ROOT}"' EXIT
+          docker cp "${cid}:/usr/local/bin/adgod-home" "${STAGE_DIR}/adgod-home"
+          docker rm -f "${cid}"
+          chmod 0755 "${STAGE_DIR}/adgod-home"
+
+          echo "Verifying static binary architecture & linkage:"
+          file "${STAGE_DIR}/adgod-home"
+
+          cp home/README.md "${STAGE_DIR}/README.md"
+          cp home/openwrt/README.md "${STAGE_DIR}/openwrt/README.md"
+          cp home/openwrt/files/adgod-home.config "${STAGE_DIR}/openwrt/files/adgod-home.config"
+          cp home/openwrt/files/adgod-home.init "${STAGE_DIR}/openwrt/files/adgod-home.init"
+          cp home/openwrt/scripts/setup-dnsmasq.sh "${STAGE_DIR}/openwrt/scripts/setup-dnsmasq.sh"
+
+          python3 - "${STAGE_DIR}" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          stage = Path(sys.argv[1])
+          text_files = [
+              stage / "README.md",
+              stage / "openwrt/README.md",
+              stage / "openwrt/files/adgod-home.config",
+              stage / "openwrt/files/adgod-home.init",
+              stage / "openwrt/scripts/setup-dnsmasq.sh",
+          ]
+          for tf in text_files:
+              data = tf.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+              assert b"\r" not in data, f"CR remained in {tf}"
+              tf.write_bytes(data)
+
+          os.chmod(stage / "adgod-home", 0o755)
+          os.chmod(stage / "README.md", 0o644)
+          os.chmod(stage / "openwrt/README.md", 0o644)
+          os.chmod(stage / "openwrt/files/adgod-home.config", 0o644)
+          os.chmod(stage / "openwrt/files/adgod-home.init", 0o755)
+          os.chmod(stage / "openwrt/scripts/setup-dnsmasq.sh", 0o755)
+          PY
+
+          STATIC_ARCHIVE="dist-arch/adgod-home_${VER}_linux-${ARCH}-static.tar.gz"
+          tar --format=gnu --owner=0 --group=0 -C "${STAGE_ROOT}" -czf "${STATIC_ARCHIVE}" "${TOP}"
+          tar -tzvf "${STATIC_ARCHIVE}"
+          ls -lh "${STATIC_ARCHIVE}"
+
+      - name: Upload architecture artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: adgod-home-${{ matrix.arch }}
+          path: dist-arch/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  build-source-bundle:
+    name: Build OpenWrt & Docker all-in-one bundle
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Pre-bundle zero-CDN Web UI into home/web/dist
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}/home/web:/src/web" \
+            -w /src/web \
+            alpine:3.21 \
+            sh -ec "apk add --no-cache python3 esbuild && python3 build.py && chown -R $(id -u):$(id -g) /src/web/dist"
+          ls -lh home/web/dist
+
+      - name: Pack adgod-home_<version>_openwrt-docker.tar.gz
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-bundle
+          python3 - "${VER}" <<'PY'
+          import fnmatch
+          import io
+          import os
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          ver = sys.argv[1]
+          home_dir = Path("home").resolve()
+          out_path = Path(f"dist-bundle/adgod-home_{ver}_openwrt-docker.tar.gz").resolve()
+          top_dir = f"adgod-home-{ver}"
+
+          top_files = ["Cargo.toml", "Cargo.lock", "build.rs", ".dockerignore", "README.md"]
+          include_dirs = ["assets", "src", "web", "docker", "openwrt"]
+          exec_rel_paths = {
+              "openwrt/scripts/setup-dnsmasq.sh",
+              "openwrt/files/adgod-home.init",
+              "web/build.py",
+          }
+          excluded_dir_prefixes = ("target/", "data/", "docker/conf/", "docker/work/", "tests/")
+          excluded_dir_names = {"target", "data", "tests", "__pycache__"}
+          excluded_file_globs = (
+              "*.db", "*.db-*", "*.db*", "*.log", "*.exe",
+              "*.pyc", "*.pyo", ".gitignore", ".DS_Store", "Thumbs.db", "desktop.ini",
+          )
+          text_exts = {
+              ".rs", ".toml", ".lock", ".md", ".txt", ".yml", ".yaml", ".py", ".ts",
+              ".js", ".css", ".html", ".svg", ".sh", ".init", ".config", ".json",
+          }
+          text_names = {"Dockerfile", "Makefile", ".dockerignore"}
+
+          def is_excluded(rel: str, name: str) -> bool:
+              if any(rel.startswith(p) for p in excluded_dir_prefixes):
+                  return True
+              if any(part in excluded_dir_names for part in rel.split("/")[:-1]):
+                  return True
+              return any(fnmatch.fnmatch(name, pat) for pat in excluded_file_globs)
+
+          def is_text(rel: str) -> bool:
+              p = Path(rel)
+              return p.name in text_names or p.suffix.lower() in text_exts
+
+          files_to_pack = []
+          for fn in top_files:
+              fp = home_dir / fn
+              assert fp.is_file(), f"Missing {fp}"
+              files_to_pack.append((fn, fp))
+
+          for dname in include_dirs:
+              dpath = home_dir / dname
+              assert dpath.is_dir(), f"Missing {dpath}"
+              for root, dirs, files in os.walk(dpath):
+                  rp = Path(root)
+                  rel_root = rp.relative_to(home_dir).as_posix()
+                  dirs[:] = [
+                      d for d in sorted(dirs)
+                      if d not in excluded_dir_names
+                      and not any(f"{rel_root}/{d}/".startswith(p) for p in excluded_dir_prefixes)
+                  ]
+                  for fn in sorted(files):
+                      full = rp / fn
+                      rel = full.relative_to(home_dir).as_posix()
+                      if not is_excluded(rel, fn):
+                          files_to_pack.append((rel, full))
+
+          files_to_pack.sort(key=lambda x: x[0])
+
+          dir_set = {top_dir}
+          for rel, _ in files_to_pack:
+              cur = top_dir
+              for part in rel.split("/")[:-1]:
+                  cur = f"{cur}/{part}"
+                  dir_set.add(cur)
+
+          with tarfile.open(out_path, mode="w:gz", format=tarfile.GNU_FORMAT, compresslevel=9) as tf:
+              for d in sorted(dir_set):
+                  ti = tarfile.TarInfo(name=d)
+                  ti.type = tarfile.DIRTYPE
+                  ti.mode = 0o755
+                  ti.uid = 0
+                  ti.gid = 0
+                  ti.uname = "root"
+                  ti.gname = "root"
+                  tf.addfile(ti)
+              for rel, full in files_to_pack:
+                  raw = full.read_bytes()
+                  data = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n") if is_text(rel) else raw
+                  ti = tarfile.TarInfo(name=f"{top_dir}/{rel}")
+                  ti.type = tarfile.REGTYPE
+                  ti.size = len(data)
+                  ti.mode = 0o755 if rel in exec_rel_paths else 0o644
+                  ti.uid = 0
+                  ti.gid = 0
+                  ti.uname = "root"
+                  ti.gname = "root"
+                  tf.addfile(ti, io.BytesIO(data))
+
+          # Verify archive integrity, permissions, and Unix LF
+          with tarfile.open(out_path, mode="r:gz") as tf:
+              members = tf.getmembers()
+              files_seen = set()
+              for m in members:
+                  assert m.name == top_dir or m.name.startswith(f"{top_dir}/")
+                  if m.isdir():
+                      assert m.mode == 0o755
+                  elif m.isfile():
+                      rel = m.name[len(top_dir) + 1:]
+                      files_seen.add(rel)
+                      assert m.mode == (0o755 if rel in exec_rel_paths else 0o644)
+                      if (
+                          rel == ".dockerignore"
+                          or rel.startswith("docker/")
+                          or rel == "openwrt/Makefile"
+                          or rel.startswith("openwrt/files/")
+                          or rel.startswith("openwrt/scripts/")
+                          or rel == "web/build.py"
+                      ):
+                          assert b"\r" not in tf.extractfile(m).read(), f"CR found in {rel}"
+              for req in (
+                  "Cargo.toml",
+                  "Cargo.lock",
+                  "docker/Dockerfile",
+                  "docker/docker-compose.yml",
+                  "openwrt/Makefile",
+                  "openwrt/files/adgod-home.init",
+                  "openwrt/scripts/setup-dnsmasq.sh",
+                  "web/build.py",
+                  "web/dist/app.js",
+                  "web/dist/app.css",
+              ):
+                  assert req in files_seen, f"Missing {req}"
+          print(f"Packed {len(files_seen)} files into {out_path} ({out_path.stat().st_size} bytes)")
+          PY
+
+      - name: Upload OpenWrt & Docker bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adgod-home-openwrt-docker
+          path: dist-bundle/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Checksum & publish assets
+    needs: [prepare, build-arch, build-source-bundle]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS-home-linux.txt
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          EXPECTED_FILES=(
+            "adgod-home_${VER}_docker-image-linux-amd64.tar.gz"
+            "adgod-home_${VER}_docker-image-linux-arm64.tar.gz"
+            "adgod-home_${VER}_linux-amd64-static.tar.gz"
+            "adgod-home_${VER}_linux-arm64-static.tar.gz"
+            "adgod-home_${VER}_openwrt-docker.tar.gz"
+          )
+          for f in "${EXPECTED_FILES[@]}"; do
+            if [ ! -f "${f}" ]; then
+              echo "Missing expected artifact: ${f}" >&2
+              exit 1
+            fi
+          done
+          LC_ALL=C sha256sum "${EXPECTED_FILES[@]}" > SHA256SUMS-home-linux.txt
+          sha256sum -c SHA256SUMS-home-linux.txt
+          ls -lh
+          cat SHA256SUMS-home-linux.txt
+
+      - name: Upload combined workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adgod-home-${{ needs.prepare.outputs.version }}-linux-docker-openwrt
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload artifacts to GitHub Release
+        if: ${{ github.event_name == 'release' || inputs.upload_to_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG_NAME}" \
+            "release-assets/adgod-home_${VER}_docker-image-linux-amd64.tar.gz" \
+            "release-assets/adgod-home_${VER}_docker-image-linux-arm64.tar.gz" \
+            "release-assets/adgod-home_${VER}_linux-amd64-static.tar.gz" \
+            "release-assets/adgod-home_${VER}_linux-arm64-static.tar.gz" \
+            "release-assets/adgod-home_${VER}_openwrt-docker.tar.gz" \
+            "release-assets/SHA256SUMS-home-linux.txt" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber

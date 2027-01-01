@@ -1,10 +1,11 @@
 services:
   adgod-home:
-    image: adgod/adgod-home:latest
-    # To build locally from repo root:
-    # build:
-    #   context: ..
-    #   dockerfile: docker/Dockerfile
+    image: adgod/adgod-home:1.0.1
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    # If using a prebuilt image archive (docker load -i docker-image-*.tar.gz),
+    # start without compiling on the router: docker compose up -d --no-build
     container_name: adgod-home
     restart: unless-stopped
     # Host network is RECOMMENDED on Linux / NAS so AdGod Home sees real LAN client IPs
@@ -25,7 +26,7 @@ services:
   # Bridge / Port-mapping example (Synology / QNAP / fnOS if port 53/80 in use)
   # ---------------------------------------------------------------------------
   # adgod-home:
-  #   image: adgod/adgod-home:latest
+  #   image: adgod/adgod-home:1.0.1
   #   container_name: adgod-home
   #   restart: unless-stopped
   #   ports:

@@ -1,0 +1,7 @@
+target/
+data/
+docker/conf/
+docker/work/
+*.db*
+*.log
+web/dist/

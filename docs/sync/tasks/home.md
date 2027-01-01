@@ -28,6 +28,22 @@
 
 <!-- 主对话在此行下方顶部追加新任务卡 -->
 
+## [T-20270101-02] 完善 Home 端 Docker / OpenWrt 一体部署配置（Dockerfile、Compose、Makefile 与 README）
+- **状态**：VERIFIED（2027-01-01 总控验收通过：11/11 文件严格 LF 零 CR、Makefile TAB 保留、版本冻结 `1.0.1`）
+- **优先级**：P1
+- **前置依赖**：无
+- **目标与背景**：为便于打包 `adgod-home_1.0.1_openwrt-docker.tar.gz` 一体部署包及后续 GitHub Actions 自动构建 `linux/amd64` + `linux/arm64` Docker 镜像与 OpenWrt 二进制，需修复 `home/docker/` 与 `home/openwrt/` 中的几处小缺口，使解压后可直接 `docker compose up -d --build` 并锁死 `Cargo.lock` 依赖。
+- **明确改动范围**（仅限 `home/` 部署配置与 `docs/sync/reports/home.md`，不改任何 Rust/TS 业务源码，不改版本号 `1.0.1`，无需重编 `adgod-home.exe`）：
+  1. `home/docker/Dockerfile`：`COPY Cargo.toml Cargo.lock build.rs ./`，构建命令追加 `--locked` 确保严格复现锁文件依赖；其余多阶段逻辑（Stage 1 `alpine` + `python3` + `esbuild` → Stage 2 `rust:alpine` 静态 musl → Stage 3 `alpine:3.21` 极简镜像）保持兼容 `amd64`/`arm64`。
+  2. 新建 `home/.dockerignore`：排除 `target/`、`data/`、`docker/conf/`、`docker/work/`、`*.db*`、`*.log`、`web/dist/`（容器内 Stage 1 自动干净构建，避免 Windows 宿主缓存污染上下文）。
+  3. `home/docker/docker-compose.yml`：将镜像标签设为 `adgod/adgod-home:1.0.1`，取消注释并启用 `build: { context: .., dockerfile: docker/Dockerfile }`，确保解压即支持 `docker compose up -d --build`（同时保留 Bridge 端口映射注释示例与预编译镜像 `docker load` 后直接 `docker compose up -d --no-build` 提示）。
+  4. `home/openwrt/Makefile`：`URL` 修正为 `https://github.com/IHaveForgetten/AdGod`；`Build/Prepare` 增加复制 `../Cargo.lock` 并对 `cargo build` 增加 `--locked`。
+  5. 新建 `home/README.md`（中文速查指南，严格品牌名 `AdGod Home`）：涵盖 ① OpenWrt Docker 一键本地构建启动与 `setup-dnsmasq.sh` 串联防 `:53` 冲突；② 使用预编译 `docker-image-*.tar.gz` 执行 `docker load -i` 快速启动（免路由器编译）；③ NAS（群晖/威联通/飞牛/Unraid）Docker Compose 部署；④ OpenWrt 原生 `.ipk` 编译与 `procd` 启停。
+  6. 校验 `home/docker/*`、`home/.dockerignore`、`home/openwrt/**`、`home/web/build.py` 全部为 **Unix LF (`\n`)、零 `\r`**。
+- **跨端契约对齐**：无契约变更；版本号冻结 `1.0.1`。
+- **验收标准**：上述 5 处配置修改完成，LF 校验零 `\r`，`home/Cargo.toml` 版本保持 `1.0.1`，在 `docs/sync/reports/home.md` 顶部写入 `[T-20270101-02]` 回执并回报总控。
+- **构建与版本要求**：无需重编二进制；**严禁修改版本号**（保持 `1.0.1`）。
+
 ## [T-20261231-09] Home 端新增 WebDAV 双向智能同步（`/control/webdav/sync`、墓碑合并、白名单只读落地与控制台 UI）
 - **状态**：VERIFIED（2027-01-01 总控复核与返修终验通过：26 lib + 3 E2E + 11/11 实机冒烟 + OpenWrt `--no-default-features` 全绿、未勾选基线隔离补全、`adgod-home.exe` `19,509,248 B`，版本冻结 `1.0.1`）
 - **优先级**：P1
