@@ -897,13 +897,7 @@ async fn handle_request(
         (Method::POST, "/api/v1/open") => {
             let body: OpenBody = read_json_body(req).await.unwrap_or(OpenBody { page: None });
             if let Some(ref handle) = app {
-                crate::show_main_window(handle);
-                if let Some(page) = body.page {
-                    let trimmed = page.trim();
-                    if !trimmed.is_empty() {
-                        let _ = handle.emit("navigate", trimmed);
-                    }
-                }
+                crate::lightweight::open(handle, body.page.as_deref());
             }
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }), origin_ref)
         }

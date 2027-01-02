@@ -1173,7 +1173,7 @@ pub fn delete_extension(
 
 #[tauri::command]
 pub fn get_filtering_logs(state: State<'_, AppState>, limit: Option<usize>) -> Vec<FilterLogEvent> {
-    state.log_bus.snapshot(limit.unwrap_or(500))
+    state.log_bus.subscribe(limit.unwrap_or(500))
 }
 
 #[tauri::command]

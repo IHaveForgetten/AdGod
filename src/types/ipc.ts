@@ -23,6 +23,8 @@ export interface GeneralSettings {
   closeToTray: boolean;
   autoUpdateFiltersHours: number;
   startMinimized: boolean;
+  lightweightMode: boolean;
+  releaseDelaySeconds: number;
   onboardingCompleted: boolean;
 }
 
