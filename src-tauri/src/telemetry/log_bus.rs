@@ -95,10 +95,17 @@ impl FilterLogEvent {
     }
 }
 
+#[derive(Default)]
+struct Buffer {
+    history: VecDeque<FilterLogEvent>,
+    // None while there is no frontend. Pending events are a prefix of history.
+    pending: Option<usize>,
+}
+
 #[derive(Clone)]
 pub struct LogBus {
-    history: Arc<Mutex<VecDeque<FilterLogEvent>>>,
-    pending: Arc<Mutex<Vec<FilterLogEvent>>>,
+    buffer: Arc<Mutex<Buffer>>,
+    subscribed: Arc<tokio::sync::Notify>,
 }
 
 impl Default for LogBus {
@@ -110,48 +117,115 @@ impl Default for LogBus {
 impl LogBus {
     pub fn new() -> Self {
         Self {
-            history: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES))),
-            pending: Arc::new(Mutex::new(Vec::with_capacity(128))),
+            buffer: Arc::default(),
+            subscribed: Arc::default(),
         }
     }
 
     pub fn push(&self, event: FilterLogEvent) {
-        if let Ok(mut hist) = self.history.lock() {
-            if hist.len() >= MAX_LOG_ENTRIES {
-                hist.pop_back();
+        if let Ok(mut buf) = self.buffer.lock() {
+            if buf.history.len() >= MAX_LOG_ENTRIES {
+                buf.history.pop_back();
             }
-            hist.push_front(event.clone());
-        }
-        if let Ok(mut pend) = self.pending.lock() {
-            if pend.len() < 1000 {
-                pend.push(event);
+            buf.history.push_front(event);
+            if let Some(n) = &mut buf.pending {
+                *n = (*n + 1).min(MAX_LOG_ENTRIES);
             }
         }
     }
 
-    pub fn drain_pending(&self) -> Vec<FilterLogEvent> {
-        if let Ok(mut pend) = self.pending.lock() {
-            if pend.is_empty() {
-                return Vec::new();
-            }
-            return std::mem::take(&mut *pend);
+    // Register and snapshot under the same lock so no events fall between them.
+    pub fn subscribe(&self, limit: usize) -> Vec<FilterLogEvent> {
+        let mut buf = self.buffer.lock().unwrap();
+        buf.pending = Some(0);
+        self.subscribed.notify_one();
+        buf.history.iter().take(limit.max(1)).cloned().collect()
+    }
+
+    pub async fn wait_for_subscriber(&self) {
+        while self.buffer.lock().unwrap().pending.is_none() {
+            self.subscribed.notified().await;
         }
-        Vec::new()
+    }
+
+    pub fn unsubscribe(&self) {
+        self.buffer.lock().unwrap().pending = None;
+    }
+
+    pub fn drain_pending(&self) -> Option<Vec<FilterLogEvent>> {
+        let mut buf = self.buffer.lock().ok()?;
+        let count = std::mem::take(buf.pending.as_mut()?);
+        Some(buf.history.iter().take(count).rev().cloned().collect())
     }
 
     pub fn snapshot(&self, limit: usize) -> Vec<FilterLogEvent> {
-        if let Ok(hist) = self.history.lock() {
-            return hist.iter().take(limit.max(1)).cloned().collect();
-        }
-        Vec::new()
+        self.buffer
+            .lock()
+            .unwrap()
+            .history
+            .iter()
+            .take(limit.max(1))
+            .cloned()
+            .collect()
     }
 
     pub fn clear(&self) {
-        if let Ok(mut hist) = self.history.lock() {
-            hist.clear();
+        let mut buf = self.buffer.lock().unwrap();
+        buf.history.clear();
+        if let Some(n) = &mut buf.pending {
+            *n = 0;
         }
-        if let Ok(mut pend) = self.pending.lock() {
-            pend.clear();
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(domain: &str) -> FilterLogEvent {
+        FilterLogEvent::new(
+            "DNS",
+            "A",
+            domain,
+            domain,
+            "dns",
+            LogStatus::Blocked,
+            None,
+            "",
+            "",
+            "",
+            None,
+            None,
+            vec![],
+            0,
+            0,
+        )
+    }
+
+    #[tokio::test]
+    async fn lightweight_history_survives_without_replaying_pending_batches() {
+        let bus = LogBus::new();
+        bus.push(event("before"));
+        assert!(bus.drain_pending().is_none());
+        assert_eq!(bus.subscribe(2000)[0].domain, "before");
+        bus.push(event("live"));
+        assert_eq!(bus.drain_pending().unwrap()[0].domain, "live");
+        bus.push(event("queued"));
+        bus.unsubscribe();
+        bus.push(event("while-away"));
+        assert!(bus.drain_pending().is_none());
+        let wake = bus.wait_for_subscriber();
+        let subscribe = async {
+            tokio::task::yield_now().await;
+            bus.subscribe(2000)
+        };
+        let (_, logs) = tokio::join!(wake, subscribe);
+        assert_eq!(logs.len(), 4);
+        assert_eq!(logs[0].domain, "while-away");
+        assert!(bus.drain_pending().unwrap().is_empty());
+        bus.push(event("cleared"));
+        bus.clear();
+        assert!(bus.drain_pending().unwrap().is_empty());
+        assert!(bus.snapshot(5000).is_empty());
     }
 }

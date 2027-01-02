@@ -3,6 +3,7 @@ pub mod commands;
 pub mod config;
 pub mod dns;
 pub mod engine;
+mod lightweight;
 pub mod proxy;
 pub mod state;
 pub mod system;
@@ -12,7 +13,7 @@ use state::AppState;
 use std::time::Duration;
 use system::{win_proxy, win_window};
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
@@ -116,12 +117,7 @@ pub fn show_main_window_sync(app: &AppHandle) {
 }
 
 pub fn show_main_window(app: &AppHandle) {
-    let handle = app.clone();
-    if let Err(err) = app.run_on_main_thread(move || {
-        show_main_window_sync(&handle);
-    }) {
-        tracing::warn!("Failed to dispatch show_main_window to main thread: {err}");
-    }
+    lightweight::open(app, None);
 }
 
 pub fn extract_home_import_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
@@ -228,6 +224,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
+        .manage(lightweight::Lifecycle::default())
         .setup(move |app| {
             // 1. Defer WebView2 creation on --minimized / start_minimized autostart so early
             // Windows logon never stalls WebView2 composition into a blank white screen.
@@ -247,6 +244,15 @@ pub fn run() {
 
             // 2. Setup System Tray
             let open_item = MenuItem::with_id(app, "open", "打开 AdGod", true, None::<&str>)?;
+            let lightweight_item = CheckMenuItem::with_id(
+                app,
+                "lightweight",
+                "轻量模式",
+                true,
+                app.get_webview_window("main").is_none(),
+                None::<&str>,
+            )?;
+            app.manage(lightweight::TrayIndicator(lightweight_item.clone()));
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "切换全局保护", true, None::<&str>)?;
             let log_item = MenuItem::with_id(app, "log", "实时过滤日志", true, None::<&str>)?;
@@ -258,6 +264,7 @@ pub fn run() {
                 app,
                 &[
                     &open_item,
+                    &lightweight_item,
                     &toggle_item,
                     &log_item,
                     &update_item,
@@ -291,15 +298,13 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        show_main_window(tray.app_handle());
+                        lightweight::open(tray.app_handle(), None);
                     }
                 })
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "open" => show_main_window(app),
-                    "log" => {
-                        show_main_window(app);
-                        let _ = app.emit("navigate", "filtering-log");
-                    }
+                    "open" => lightweight::open(app, None),
+                    "lightweight" => lightweight::enter_now(app),
+                    "log" => lightweight::open(app, Some("filtering-log")),
                     "toggle" => {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -559,7 +564,10 @@ pub fn run() {
                 let mut tick_count: u64 = 0;
                 loop {
                     tokio::time::sleep(Duration::from_millis(150)).await;
-                    let batch = log_bus.drain_pending();
+                    let Some(batch) = log_bus.drain_pending() else {
+                        log_bus.wait_for_subscriber().await;
+                        continue;
+                    };
                     if !batch.is_empty() {
                         let _ = app_emit.emit("filtering-log-batch", &batch);
                     }
@@ -574,15 +582,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let st = window.app_handle().state::<AppState>();
-                if st.snapshot_settings().general.close_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    lightweight::close(window, api);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            lightweight::take_navigation,
             commands::get_dashboard_state,
             commands::toggle_protection,
             commands::update_settings,
@@ -694,8 +701,10 @@ pub fn run() {
             RunEvent::Reopen { .. } => {
                 show_main_window(handle);
             }
+            RunEvent::ExitRequested { code: None, api, .. } => {
+                lightweight::on_auto_exit(handle, &api);
+            }
             RunEvent::Exit => {
-                let _ = handle;
                 state_for_exit.windivert.stop();
                 state_for_exit.bridge.stop();
                 state_for_exit.proxy.stop();

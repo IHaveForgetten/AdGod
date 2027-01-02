@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
@@ -33,6 +33,20 @@ import type {
   WebDavTestResult,
   WinDivertStatus,
 } from "../types/ipc";
+
+const LOG_LIMIT = 2000;
+
+function mergeLogs(newer: FilterLogEvent[], older: FilterLogEvent[]) {
+  const seen = new Set<string>();
+  const result: FilterLogEvent[] = [];
+  for (const item of [...newer, ...older]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+    if (result.length === LOG_LIMIT) break;
+  }
+  return result;
+}
 
 export interface ToastMessage {
   id: number;
@@ -95,14 +109,18 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
     }
   }, []);
 
+  const paused = useRef(logsPaused);
+  useEffect(() => { paused.current = logsPaused; }, [logsPaused]);
+
   const refreshLogs = useCallback(async () => {
     try {
-      const list = await invoke<FilterLogEvent[]>("get_filtering_logs", { limit: 600 });
-      setLogs(list);
-    } catch {
-      // ignore
+      const list = await invoke<FilterLogEvent[]>("get_filtering_logs", { limit: LOG_LIMIT });
+      // Live batches can arrive while the initial snapshot crosses IPC.
+      setLogs((prev) => mergeLogs(prev, list));
+    } catch (e) {
+      pushToast(String(e), "err");
     }
-  }, []);
+  }, [pushToast]);
 
   const openHomeImportFromRaw = useCallback(
     async (raw: string) => {
@@ -191,7 +209,6 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
       // ignore in browser preview
     });
     void refreshDashboard(true);
-    refreshLogs();
     refreshApps();
     invoke<string | null>("get_pending_home_import")
       .then((pending) => {
@@ -202,69 +219,80 @@ export function useAdGod(onNavigate?: (page: PageId) => void) {
       .catch(() => {
         // ignore
       });
-  }, [refreshDashboard, refreshLogs, refreshApps, openHomeImportFromRaw]);
+  }, [refreshDashboard, refreshApps, openHomeImportFromRaw]);
 
   useEffect(() => {
+    let disposed = false;
     const unlisteners: Array<() => void> = [];
+    const register = (unlisten: () => void) => {
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    };
 
     listen<FilterLogEvent[]>("filtering-log-batch", (event) => {
-      if (logsPaused) return;
-      const incoming = event.payload;
-      if (!incoming || incoming.length === 0) return;
-      setLogs((prev) => {
-        const merged = [...incoming.reverse(), ...prev];
-        return merged.length > 2000 ? merged.slice(0, 2000) : merged;
-      });
-    }).then((u) => unlisteners.push(u));
+      if (disposed || paused.current || !event.payload.length) return;
+      const incoming = [...event.payload].reverse();
+      setLogs((prev) => mergeLogs(incoming, prev));
+    }).then((unlisten) => {
+      register(unlisten);
+      if (!disposed) void refreshLogs();
+    });
 
     listen<StatisticsBundle>("stats-tick", (event) => {
       setDashboard((prev) => (prev ? { ...prev, stats24h: event.payload } : prev));
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     listen<boolean>("protection-changed", () => {
       refreshDashboard();
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     listen<boolean>("filters-updated", () => {
       refreshDashboard();
       pushToast("Filters updated", "ok");
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     listen<boolean>("engine-ready", () => {
       refreshDashboard();
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     listen<boolean>("settings-synced", () => {
       refreshDashboard();
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     listen<boolean>("settings-updated", () => {
       refreshDashboard();
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     listen<boolean>("extension-clients-changed", () => {
       refreshDashboard();
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
-    listen<string>("navigate", (event) => {
-      if (onNavigate) onNavigate(event.payload as PageId);
-    }).then((u) => unlisteners.push(u));
+    const navigatePending = async () => {
+      if (disposed) return;
+      const page = await invoke<PageId | null>("take_navigation");
+      if (!disposed && page) onNavigate?.(page);
+    };
+    listen("navigation-pending", navigatePending).then((unlisten) => {
+      register(unlisten);
+      void navigatePending();
+    });
 
     listen<string>("adgod-home-import", (event) => {
       if (event.payload && event.payload.trim()) {
         openHomeImportFromRaw(event.payload);
       }
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     listen<boolean>("window-shown", () => {
       invoke("mark_frontend_ready").catch(() => {});
       void refreshDashboard(false);
-    }).then((u) => unlisteners.push(u));
+    }).then(register);
 
     return () => {
+      disposed = true;
       unlisteners.forEach((u) => u());
     };
-  }, [logsPaused, onNavigate, pushToast, refreshDashboard, openHomeImportFromRaw]);
+  }, [onNavigate, pushToast, refreshDashboard, refreshLogs, openHomeImportFromRaw]);
 
   const toggleProtection = useCallback(
     async (enabled: boolean) => {

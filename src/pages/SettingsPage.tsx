@@ -111,6 +111,7 @@ export function SettingsPage({
   const { settings, certStatus, chainedUpstream, windivertStatus } = snapshot;
   const isMac = snapshot.platform === "macos";
   const ob = settings.outboundProxy;
+  const [delay, setDelay] = useState(String(settings.general.releaseDelaySeconds));
   const [portInput, setPortInput] = useState(String(settings.network.proxyPort));
   const [manualProxyInput, setManualProxyInput] = useState(ob.manualProxy ?? "");
   const [detecting, setDetecting] = useState(false);
@@ -317,6 +318,45 @@ export function SettingsPage({
               checked={settings.general.startMinimized}
               onChange={(v) => patchGeneral({ startMinimized: v })}
               ariaLabel={dict.settings.startMinimized}
+            />
+          </div>
+
+          <div className="card-row">
+            <div>
+              <div className="row-title">{dict.settings.lightweightMode}</div>
+              <div className="row-desc">{dict.settings.lightweightDesc}</div>
+            </div>
+            {settings.general.lightweightMode && (
+              <form
+                className="inline-row"
+                style={{ flexShrink: 0 }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  patchGeneral({ releaseDelaySeconds: Number(delay) });
+                }}
+              >
+                <label htmlFor="release-delay">{dict.settings.releaseDelay}</label>
+                <input
+                  id="release-delay"
+                  type="number"
+                  min={0}
+                  max={4294967295}
+                  required
+                  className="input mono"
+                  style={{ width: 82 }}
+                  value={delay}
+                  onChange={(event) => setDelay(event.target.value)}
+                />
+                <button type="submit" className="btn btn-sm"
+                  disabled={delay === String(settings.general.releaseDelaySeconds)}>
+                  {dict.adBlocker.save}
+                </button>
+              </form>
+            )}
+            <FluentToggle
+              checked={settings.general.lightweightMode}
+              onChange={(v) => patchGeneral({ lightweightMode: v })}
+              ariaLabel={dict.settings.lightweightMode}
             />
           </div>
 
